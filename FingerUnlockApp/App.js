@@ -927,6 +927,7 @@ function App() {
               <TouchableOpacity onPress={() => setScanning(false)} style={styles.scannerCloseBtn}>
                 <Text style={styles.scannerCloseTxt}>✕ Close</Text>
               </TouchableOpacity>
+            </View>
             <View style={styles.scannerTargetBox} />
             <Text style={styles.scannerHint}>Align laptop screen QR code inside the frame</Text>
           </View>
