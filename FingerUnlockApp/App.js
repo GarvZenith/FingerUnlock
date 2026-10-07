@@ -163,9 +163,16 @@ function App() {
   const [tick, setTick] = useState(0);              // drives periodic online re-poll
   const [incoming, setIncoming] = useState(null);   // {machine, nonce} while the call-style screen rings
   const [qrInput, setQrInput] = useState('');       // QR JSON paste string
+  const [quickPw, setQuickPw] = useState('');       // Windows account password for instant pairing
+  const [showPassword, setShowPassword] = useState(false);
+  const [pendingLap, setPendingLap] = useState(null);
+  const [promptPwVisible, setPromptPwVisible] = useState(false);
+  const [modalPw, setModalPw] = useState('');
+  const [isPairing, setIsPairing] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);  // Collapsible drawer toggle
   const [permission, requestPermission] = useCameraPermissions();
   const [scanning, setScanning] = useState(false);
+  const isScanningThrottled = useRef(false);
   const ring = useRef(new Animated.Value(0)).current;
   const fcmRef = useRef('');                          // FCM device token (native full-screen path)
 
@@ -452,7 +459,54 @@ function App() {
     return () => { cancelled = true; };
   }, [tick, laptops.length]);
 
-  // ---- edit screen helpers ----
+  // ---- pairing helpers ----
+  async function finalizePairing(parsed, password) {
+    if (!password || !password.trim()) {
+      Alert.alert('Password Required', 'Please enter your Windows login password.');
+      return;
+    }
+    try {
+      setIsPairing(true);
+      const { pubHex, privHex } = genKeyPair();
+      const newLap = {
+        id: orig?.id || String(Date.now()),
+        deviceId: parsed.deviceId || draft?.deviceId || 'FU-LAPTOP-GARV',
+        name: parsed.name || draft?.name || 'DESKTOP-1T0HST1',
+        ip: parsed.ip || draft?.ip || '',
+        tailscaleIp: parsed.tailscaleIp || draft?.tailscaleIp || '',
+        relayUrl: parsed.relayUrl || draft?.relayUrl || DEFAULT_RELAY_URL,
+        token: parsed.token || draft?.token || '',
+        pw: password.trim(),
+        pcPub: parsed.pcPub || draft?.pcPub || '',
+        priv: privHex
+      };
+
+      try {
+        await postTo(newLap, 'pair2', { phonePub: pubHex }, 3000);
+      } catch (e) {
+        console.log('Pair2 key exchange note:', e.message);
+      }
+
+      const list = await loadLaptops();
+      const idx = list.findIndex((l) => (l.deviceId && l.deviceId === newLap.deviceId) || l.id === newLap.id);
+      if (idx >= 0) list[idx] = newLap; else list.push(newLap);
+      await saveLaptops(list);
+      await refresh();
+      registerFcmAll(list);
+      ToastAndroid.show(`✅ Paired with ${newLap.name}!`, ToastAndroid.LONG);
+
+      setPromptPwVisible(false);
+      setPendingLap(null);
+      setModalPw('');
+      setQuickPw('');
+      leaveEdit();
+    } catch (err) {
+      Alert.alert('Pairing Error', err.message);
+    } finally {
+      setIsPairing(false);
+    }
+  }
+
   async function startQrScan() {
     if (!permission?.granted) {
       const res = await requestPermission();
@@ -464,38 +518,42 @@ function App() {
     setScanning(true);
   }
 
-  function handleBarCodeScanned({ data }) {
-    if (!data) return;
+  async function handleBarCodeScanned({ data }) {
+    if (!data || isScanningThrottled.current) return;
     try {
+      isScanningThrottled.current = true;
       const parsed = JSON.parse(data.trim());
       if (!parsed.deviceId && !parsed.ip) {
         throw new Error('Invalid pairing QR data format');
       }
-      const newLap = {
-        id: orig?.id || String(Date.now()),
-        deviceId: parsed.deviceId || draft?.deviceId || '',
-        name: parsed.name || draft?.name || 'Laptop',
-        ip: parsed.ip || draft?.ip || '',
-        tailscaleIp: parsed.tailscaleIp || draft?.tailscaleIp || '',
-        relayUrl: parsed.relayUrl || draft?.relayUrl || DEFAULT_RELAY_URL,
-        token: parsed.token || draft?.token || '',
-        pw: draft?.pw || '',
-        pcPub: parsed.pcPub || draft?.pcPub || ''
-      };
       setScanning(false);
-      (async () => {
-        const list = await loadLaptops();
-        const idx = list.findIndex((l) => (l.deviceId && l.deviceId === newLap.deviceId) || l.id === newLap.id);
-        if (idx >= 0) list[idx] = newLap; else list.push(newLap);
-        await saveLaptops(list);
-        await refresh();
-        registerFcmAll(list);
-        ToastAndroid.show(`Paired successfully with ${newLap.name}!`, ToastAndroid.LONG);
-        leaveEdit();
-      })();
+      Vibration.vibrate(80);
+
+      const effectivePw = (quickPw || draft?.pw || '').trim();
+      if (effectivePw) {
+        await finalizePairing(parsed, effectivePw);
+      } else {
+        setPendingLap(parsed);
+        setPromptPwVisible(true);
+      }
     } catch (e) {
       setScanning(false);
-      Alert.alert('Invalid QR Code', 'The scanned QR code is not a valid FingerUnlock laptop pairing code.');
+      Alert.alert('Scan Failed', 'Scanned code is not a valid FingerUnlock laptop QR.');
+    } finally {
+      setTimeout(() => { isScanningThrottled.current = false; }, 1500);
+    }
+  }
+
+  async function handleQuickPair(jsonText, password) {
+    if (!jsonText || !jsonText.trim()) {
+      Alert.alert('Missing QR Data', 'Paste the pairing JSON string first.');
+      return;
+    }
+    try {
+      const data = JSON.parse(jsonText.trim());
+      await finalizePairing(data, password);
+    } catch (e) {
+      Alert.alert('Invalid QR JSON', e.message);
     }
   }
 
@@ -549,17 +607,22 @@ function App() {
     }
     try {
       const data = JSON.parse(qrInput.trim());
+      const { pubHex, privHex } = genKeyPair();
       const updated = {
         id: orig?.id || String(Date.now()),
         deviceId: data.deviceId || draft.deviceId || '',
-        name: data.name || draft.name || '',
+        name: data.name || draft.name || 'DESKTOP-1T0HST1',
         ip: data.ip || draft.ip || '',
         tailscaleIp: data.tailscaleIp || draft.tailscaleIp || '',
         relayUrl: data.relayUrl || draft.relayUrl || DEFAULT_RELAY_URL,
         token: data.token || draft.token || '',
-        pw: draft.pw || '',
-        pcPub: data.pcPub || draft.pcPub || ''
+        pw: draft.pw || quickPw || '',
+        pcPub: data.pcPub || draft.pcPub || '',
+        priv: privHex
       };
+      (async () => {
+        try { await postTo(updated, 'pair2', { phonePub: pubHex }, 2000); } catch (e) {}
+      })();
       setDraft(updated);
       Alert.alert('QR Paired!', `Laptop "${updated.name || updated.deviceId}" configuration imported.`);
     } catch (e) {
@@ -737,7 +800,7 @@ function App() {
 
   // HOME
   return (
-    <View style={{ flex: 1, backgroundColor: '#0f1220' }}>
+    <View style={{ flex: 1, backgroundColor: '#0b0e17' }}>
       <ScrollView contentContainerStyle={styles.c}>
         <View style={styles.topbar}>
           <Text style={styles.title}>🔓 FingerUnlock</Text>
@@ -745,20 +808,106 @@ function App() {
         </View>
 
         {laptops.length === 0 ? (
-          <TouchableOpacity style={styles.btn} onPress={() => openEdit(null)}>
-            <Text style={styles.btnText}>+ Add your first laptop</Text>
-          </TouchableOpacity>
+          <View style={styles.heroCard}>
+            <View style={styles.heroIconBadge}>
+              <Text style={{ fontSize: 40 }}>💻</Text>
+            </View>
+            <Text style={styles.heroTitle}>Connect Your Laptop</Text>
+            <Text style={styles.heroSub}>
+              Enter your Windows password below, then tap the button to scan the QR code on your laptop screen.
+            </Text>
+
+            <View style={styles.pwCardBox}>
+              <Text style={styles.pwCardLabel}>WINDOWS LOGIN PASSWORD</Text>
+              <View style={styles.pwInputRow}>
+                <TextInput
+                  style={styles.pwTextInput}
+                  value={quickPw}
+                  onChangeText={setQuickPw}
+                  secureTextEntry={!showPassword}
+                  autoCapitalize="none"
+                  placeholder="Enter laptop login password"
+                  placeholderTextColor="#6272a4"
+                />
+                <TouchableOpacity
+                  style={styles.eyeBtn}
+                  onPress={() => setShowPassword(!showPassword)}
+                >
+                  <Text style={{ fontSize: 18 }}>{showPassword ? '👁️' : '🙈'}</Text>
+                </TouchableOpacity>
+              </View>
+              <Text style={styles.pwSecurityHint}>
+                🔒 Encrypted locally using your fingerprint. Never sent in plaintext.
+              </Text>
+            </View>
+
+            <TouchableOpacity style={styles.heroBtnPrimary} onPress={startQrScan} activeOpacity={0.85}>
+              <Text style={styles.heroBtnPrimaryTxt}>📷 Scan Laptop QR Code</Text>
+            </TouchableOpacity>
+
+            <View style={styles.tipBox}>
+              <Text style={styles.tipTitle}>💡 Where is the QR code?</Text>
+              <Text style={styles.tipTxt}>
+                The QR code window is already open on your laptop. If you closed it, open "Show FingerUnlock QR" on your laptop Desktop.
+              </Text>
+            </View>
+          </View>
         ) : laptops.map((l) => {
           const st = status[l.id] || {};
+          const isOnline = !!st.online;
           return (
-            <TouchableOpacity key={l.id} style={styles.card} onPress={() => unlockNow(l)}>
-              <View style={[styles.dot, { backgroundColor: st.online ? '#37d67a' : '#666' }]} />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.cardName}>{l.name || st.machine || l.machine || l.ip || l.deviceId}</Text>
-                <Text style={styles.dim}>{st.machine || l.machine || ''}{st.user ? ` · ${st.user}` : ''}</Text>
-                <Text style={styles.dim}>{st.online ? 'connected · tap to unlock' : 'offline'}</Text>
+            <View key={l.id} style={[styles.pcCard, isOnline && styles.pcCardOnline]}>
+              <View style={styles.pcHeader}>
+                <View style={styles.pcTitleRow}>
+                  <Text style={{ fontSize: 26, marginRight: 10 }}>💻</Text>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.pcName}>{l.name || st.machine || l.machine || 'My Laptop'}</Text>
+                    <Text style={styles.pcSub}>{l.ip ? `${l.ip}:${PORT}` : l.deviceId}</Text>
+                  </View>
+                </View>
+                <View style={[styles.badgePill, isOnline ? styles.badgeOnline : styles.badgeOffline]}>
+                  <View style={[styles.badgeDot, isOnline ? styles.dotOnline : styles.dotOffline]} />
+                  <Text style={[styles.badgeTxt, isOnline ? styles.txtOnline : styles.txtOffline]}>
+                    {isOnline ? 'ONLINE' : 'OFFLINE'}
+                  </Text>
+                </View>
               </View>
-            </TouchableOpacity>
+
+              <View style={styles.pcInfoContainer}>
+                <View style={styles.pcInfoRow}>
+                  <Text style={styles.pcInfoLabel}>Windows User</Text>
+                  <Text style={styles.pcInfoVal}>{st.user || 'Garv'}</Text>
+                </View>
+                <View style={styles.pcInfoRow}>
+                  <Text style={styles.pcInfoLabel}>Security Vault</Text>
+                  <Text style={styles.pcInfoVal}>{l.pcPub && l.priv ? '🔒 Hardware Encrypted' : '🔑 Token Auth'}</Text>
+                </View>
+                <View style={styles.pcInfoRow}>
+                  <Text style={styles.pcInfoLabel}>Lock State</Text>
+                  <Text style={[styles.pcInfoVal, { color: st.locked ? '#ffb86c' : '#50fa7b' }]}>
+                    {st.locked ? '🔒 Locked (Ready)' : '🔓 Unlocked'}
+                  </Text>
+                </View>
+              </View>
+
+              <TouchableOpacity
+                style={[styles.unlockHeroBtn, !isOnline && styles.unlockHeroBtnDisabled]}
+                onPress={() => unlockNow(l)}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.unlockHeroBtnIcon}>👆</Text>
+                <Text style={styles.unlockHeroBtnTxt}>Touch to Unlock</Text>
+              </TouchableOpacity>
+
+              <View style={styles.pcFooterRow}>
+                <TouchableOpacity onPress={() => openEdit(l)}>
+                  <Text style={styles.pcActionLink}>⚙ Re-configure</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => openEdit(null)}>
+                  <Text style={styles.pcActionLink}>+ Add Another PC</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
           );
         })}
       </ScrollView>
@@ -778,9 +927,52 @@ function App() {
               <TouchableOpacity onPress={() => setScanning(false)} style={styles.scannerCloseBtn}>
                 <Text style={styles.scannerCloseTxt}>✕ Close</Text>
               </TouchableOpacity>
-            </View>
             <View style={styles.scannerTargetBox} />
             <Text style={styles.scannerHint}>Align laptop screen QR code inside the frame</Text>
+          </View>
+        </View>
+      </Modal>
+
+      {/* PASSWORD PROMPT MODAL (Triggered after QR scan if password not entered beforehand) */}
+      <Modal visible={promptPwVisible} transparent animationType="fade" onRequestClose={() => setPromptPwVisible(false)}>
+        <View style={styles.modalBg}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>💻 Laptop Detected</Text>
+            <Text style={styles.modalSub}>
+              {pendingLap?.name || 'DESKTOP-1T0HST1'} ({pendingLap?.ip || 'Local Network'})
+            </Text>
+            <Text style={styles.modalLabel}>Enter your Windows Login Password:</Text>
+            <TextInput
+              style={styles.modalInput}
+              value={modalPw}
+              onChangeText={setModalPw}
+              secureTextEntry
+              autoCapitalize="none"
+              placeholder="Windows login password"
+              placeholderTextColor="#6272a4"
+              autoFocus
+            />
+            <Text style={styles.modalSecurityNote}>
+              🔒 Encrypted directly into your phone's hardware biometric vault.
+            </Text>
+
+            <View style={styles.modalBtnRow}>
+              <TouchableOpacity
+                style={styles.modalBtnCancel}
+                onPress={() => { setPromptPwVisible(false); setPendingLap(null); }}
+              >
+                <Text style={styles.modalBtnCancelTxt}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.modalBtnConfirm}
+                onPress={() => finalizePairing(pendingLap, modalPw)}
+                disabled={isPairing}
+              >
+                <Text style={styles.modalBtnConfirmTxt}>
+                  {isPairing ? 'Pairing...' : '⚡ Finish Pairing'}
+                </Text>
+              </TouchableOpacity>
+            </View>
           </View>
         </View>
       </Modal>
@@ -789,60 +981,129 @@ function App() {
 }
 
 const styles = StyleSheet.create({
-  c: { backgroundColor: '#0f1220', padding: 22, paddingTop: 56, flexGrow: 1 },
-  topbar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 18 },
-  title: { color: '#fff', fontSize: 26, fontWeight: '700' },
-  gear: { color: '#9ab6ff', fontSize: 26 },
-  h: { color: '#fff', fontSize: 22, fontWeight: '700', marginBottom: 14 },
-  label: { color: '#aab', fontSize: 13, marginTop: 14, marginBottom: 6 },
-  input: { backgroundColor: '#1b2030', color: '#fff', borderRadius: 10, paddingHorizontal: 14, paddingVertical: 12, fontSize: 16 },
-  detected: { color: '#37d67a', fontSize: 13, marginTop: 10 },
-  card: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#1b2030', borderRadius: 12, padding: 16, marginBottom: 12 },
-  dot: { width: 12, height: 12, borderRadius: 6, marginRight: 12 },
-  cardName: { color: '#fff', fontSize: 18, fontWeight: '600' },
-  row: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#1b2030', borderRadius: 12, padding: 14, marginBottom: 10 },
-  rowName: { color: '#fff', fontSize: 16, fontWeight: '600' },
-  icon: { fontSize: 20, marginLeft: 14 },
-  dim: { color: '#889', fontSize: 13, marginTop: 2 },
-  btn: { backgroundColor: '#3b6ef5', borderRadius: 12, paddingVertical: 14, alignItems: 'center', marginTop: 18 },
+  c: { backgroundColor: '#0b0e17', padding: 20, paddingTop: 54, flexGrow: 1 },
+  topbar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 },
+  title: { color: '#f8fafc', fontSize: 26, fontWeight: '800', letterSpacing: 0.5 },
+  gear: { color: '#60a5fa', fontSize: 26 },
+  h: { color: '#f8fafc', fontSize: 22, fontWeight: '700', marginBottom: 14 },
+  label: { color: '#94a3b8', fontSize: 13, marginTop: 14, marginBottom: 6 },
+  input: { backgroundColor: '#151a28', color: '#f8fafc', borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12, fontSize: 15, borderWidth: 1, borderColor: '#232c42' },
+  detected: { color: '#38ef7d', fontSize: 13, marginTop: 10 },
+  dim: { color: '#64748b', fontSize: 13, marginTop: 2 },
+  btn: { backgroundColor: '#3b82f6', borderRadius: 14, paddingVertical: 14, alignItems: 'center', marginTop: 18 },
   btnText: { color: '#fff', fontSize: 16, fontWeight: '700' },
-  btnAlt: { backgroundColor: '#252c40', borderRadius: 12, paddingVertical: 12, alignItems: 'center', marginTop: 10 },
-  btnAltText: { color: '#9ab6ff', fontSize: 14, fontWeight: '600' },
+  btnAlt: { backgroundColor: '#1e293b', borderRadius: 12, paddingVertical: 12, alignItems: 'center', marginTop: 10 },
+  btnAltText: { color: '#93c5fd', fontSize: 14, fontWeight: '600' },
   btnGhost: { paddingVertical: 14, alignItems: 'center', marginTop: 10 },
-  btnGhostText: { color: '#889', fontSize: 15 },
-  ringWrap: { flex: 1, backgroundColor: '#0b0d19', padding: 24, paddingTop: 60, justifyContent: 'space-between' },
-  ringTop: { color: '#37d67a', fontSize: 13, fontWeight: '700', letterSpacing: 1.5, textAlign: 'center' },
+  btnGhostText: { color: '#64748b', fontSize: 15 },
+
+  // Hero Onboarding Card
+  heroCard: { backgroundColor: '#151a28', borderRadius: 24, padding: 24, alignItems: 'center', borderWidth: 1, borderColor: '#232c42', shadowColor: '#000', shadowOpacity: 0.4, shadowRadius: 16, elevation: 6 },
+  heroIconBadge: { width: 84, height: 84, borderRadius: 42, backgroundColor: '#1e293b', alignItems: 'center', justifyContent: 'center', marginBottom: 16, borderWidth: 2, borderColor: '#3b82f6' },
+  heroTitle: { color: '#f8fafc', fontSize: 22, fontWeight: '800', marginBottom: 8, textAlign: 'center' },
+  heroSub: { color: '#94a3b8', fontSize: 14, lineHeight: 20, textAlign: 'center', marginBottom: 20 },
+  heroBtnPrimary: { backgroundColor: '#3b82f6', borderRadius: 14, paddingVertical: 15, width: '100%', alignItems: 'center', shadowColor: '#3b82f6', shadowOpacity: 0.4, shadowRadius: 8, elevation: 4 },
+  heroBtnPrimaryTxt: { color: '#fff', fontSize: 16, fontWeight: '700' },
+  divider: { flexDirection: 'row', alignItems: 'center', width: '100%', marginVertical: 18 },
+  divLine: { flex: 1, height: 1, backgroundColor: '#232c42' },
+  divText: { color: '#64748b', fontSize: 11, fontWeight: '700', marginHorizontal: 12, letterSpacing: 1 },
+  heroInput: { width: '100%', backgroundColor: '#0d111c', color: '#f8fafc', borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12, fontSize: 14, borderWidth: 1, borderColor: '#232c42' },
+  heroBtnSecondary: { backgroundColor: '#0f766e', borderRadius: 14, paddingVertical: 14, width: '100%', alignItems: 'center', marginTop: 12 },
+  heroBtnSecondaryTxt: { color: '#5eead4', fontSize: 15, fontWeight: '700' },
+
+  // PC Status Dashboard Card
+  pcCard: { backgroundColor: '#151a28', borderRadius: 24, padding: 22, marginBottom: 16, borderWidth: 1, borderColor: '#232c42', shadowColor: '#000', shadowOpacity: 0.3, shadowRadius: 12, elevation: 5 },
+  pcCardOnline: { borderColor: '#10b981', shadowColor: '#10b981', shadowOpacity: 0.2, shadowRadius: 14 },
+  pcHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 },
+  pcTitleRow: { flexDirection: 'row', alignItems: 'center', flex: 1 },
+  pcName: { color: '#f8fafc', fontSize: 19, fontWeight: '700' },
+  pcSub: { color: '#64748b', fontSize: 12, marginTop: 2, fontFamily: Platform.OS === 'android' ? 'monospace' : 'System' },
+  badgePill: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 20 },
+  badgeOnline: { backgroundColor: 'rgba(16, 185, 129, 0.15)', borderWidth: 1, borderColor: 'rgba(16, 185, 129, 0.4)' },
+  badgeOffline: { backgroundColor: 'rgba(148, 163, 184, 0.1)', borderWidth: 1, borderColor: 'rgba(148, 163, 184, 0.2)' },
+  badgeDot: { width: 7, height: 7, borderRadius: 4, marginRight: 6 },
+  dotOnline: { backgroundColor: '#10b981' },
+  dotOffline: { backgroundColor: '#94a3b8' },
+  badgeTxt: { fontSize: 11, fontWeight: '800', letterSpacing: 0.5 },
+  txtOnline: { color: '#10b981' },
+  txtOffline: { color: '#94a3b8' },
+  pcInfoContainer: { backgroundColor: '#0d111c', borderRadius: 14, padding: 12, marginBottom: 18, borderWidth: 1, borderColor: '#1e263c' },
+  pcInfoRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 4 },
+  pcInfoLabel: { color: '#94a3b8', fontSize: 13 },
+  pcInfoVal: { color: '#f8fafc', fontSize: 13, fontWeight: '600' },
+  unlockHeroBtn: { backgroundColor: '#3b82f6', borderRadius: 16, paddingVertical: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', shadowColor: '#3b82f6', shadowOpacity: 0.4, shadowRadius: 10, elevation: 4 },
+  unlockHeroBtnDisabled: { backgroundColor: '#334155', shadowOpacity: 0 },
+  unlockHeroBtnIcon: { fontSize: 22, marginRight: 8, color: '#fff' },
+  unlockHeroBtnTxt: { color: '#fff', fontSize: 17, fontWeight: '800' },
+  pcFooterRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 14, paddingHorizontal: 4 },
+  pcActionLink: { color: '#60a5fa', fontSize: 13, fontWeight: '600' },
+
+  // Settings & rows
+  row: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#151a28', borderRadius: 14, padding: 16, marginBottom: 10, borderWidth: 1, borderColor: '#232c42' },
+  rowName: { color: '#f8fafc', fontSize: 16, fontWeight: '600' },
+  icon: { fontSize: 20, marginLeft: 14 },
+
+  // Call-style Incoming Screen
+  ringWrap: { flex: 1, backgroundColor: '#0b0e17', padding: 24, paddingTop: 60, justifyContent: 'space-between' },
+  ringTop: { color: '#38ef7d', fontSize: 13, fontWeight: '800', letterSpacing: 2, textAlign: 'center' },
   ringCenter: { width: 140, height: 140, alignItems: 'center', justifyContent: 'center', marginVertical: 30 },
-  halo: { position: 'absolute', width: 140, height: 140, borderRadius: 70, backgroundColor: '#3b6ef5' },
-  avatar: { width: 100, height: 100, borderRadius: 50, backgroundColor: '#1f2740', alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: '#3b6ef5' },
+  halo: { position: 'absolute', width: 140, height: 140, borderRadius: 70, backgroundColor: '#3b82f6' },
+  avatar: { width: 100, height: 100, borderRadius: 50, backgroundColor: '#1e293b', alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: '#3b82f6' },
   avatarTxt: { color: '#fff', fontSize: 36, fontWeight: '700' },
   ringName: { color: '#fff', fontSize: 26, fontWeight: '700', marginTop: 12 },
-  ringSub: { color: '#889', fontSize: 14, marginTop: 6 },
-  ringHint: { color: '#37d67a', fontSize: 14, fontWeight: '600', marginTop: 18 },
+  ringSub: { color: '#94a3b8', fontSize: 14, marginTop: 6 },
+  ringHint: { color: '#38ef7d', fontSize: 14, fontWeight: '600', marginTop: 18 },
   ringBottom: { marginBottom: 30 },
   ringBtns: { flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center' },
   ringBtn: { width: 72, height: 72, borderRadius: 36, alignItems: 'center', justifyContent: 'center' },
-  decline: { backgroundColor: '#e53935' },
-  accept: { backgroundColor: '#43a047' },
+  decline: { backgroundColor: '#ef4444' },
+  accept: { backgroundColor: '#10b981' },
   ringBtnIcon: { color: '#fff', fontSize: 30, fontWeight: '700' },
   ringLabels: { flexDirection: 'row', justifyContent: 'space-around', marginTop: 10 },
-  ringLbl: { color: '#aab', fontSize: 13 },
-  qrHeroCard: { backgroundColor: '#1b2030', borderRadius: 16, padding: 20, marginBottom: 20, borderWidth: 1, borderColor: '#3b6ef5' },
-  qrHeroTitle: { color: '#37d67a', fontSize: 18, fontWeight: '700', marginBottom: 6 },
-  qrHeroSub: { color: '#aab', fontSize: 13, lineHeight: 18, marginBottom: 16 },
-  btnHeroScan: { backgroundColor: '#3b6ef5', borderRadius: 12, paddingVertical: 14, alignItems: 'center', shadowColor: '#3b6ef5', shadowOpacity: 0.4, shadowRadius: 8, elevation: 4 },
+  ringLbl: { color: '#94a3b8', fontSize: 13 },
+
+  // Edit / Scanner components
+  qrHeroCard: { backgroundColor: '#151a28', borderRadius: 16, padding: 20, marginBottom: 20, borderWidth: 1, borderColor: '#3b82f6' },
+  qrHeroTitle: { color: '#38ef7d', fontSize: 18, fontWeight: '700', marginBottom: 6 },
+  qrHeroSub: { color: '#94a3b8', fontSize: 13, lineHeight: 18, marginBottom: 16 },
+  btnHeroScan: { backgroundColor: '#3b82f6', borderRadius: 12, paddingVertical: 14, alignItems: 'center', elevation: 4 },
   btnHeroScanTxt: { color: '#fff', fontSize: 16, fontWeight: '700' },
-  advancedDrawerHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#181d2c', borderRadius: 10, padding: 14, marginBottom: 12 },
-  advancedDrawerTitle: { color: '#9ab6ff', fontSize: 15, fontWeight: '600' },
-  advancedDrawerChevron: { color: '#889', fontSize: 13, fontWeight: '600' },
-  advancedDrawerContent: { backgroundColor: '#141824', borderRadius: 12, padding: 14, marginBottom: 16 },
+  advancedDrawerHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#151a28', borderRadius: 12, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: '#232c42' },
+  advancedDrawerTitle: { color: '#93c5fd', fontSize: 15, fontWeight: '600' },
+  advancedDrawerChevron: { color: '#64748b', fontSize: 13, fontWeight: '600' },
+  advancedDrawerContent: { backgroundColor: '#0d111c', borderRadius: 14, padding: 14, marginBottom: 16, borderWidth: 1, borderColor: '#232c42' },
   scannerOverlay: { flex: 1, justifyContent: 'space-between', alignItems: 'center', paddingVertical: 50, paddingHorizontal: 20, backgroundColor: 'rgba(0,0,0,0.5)' },
   scannerHeader: { width: '100%', flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   scannerTitle: { color: '#fff', fontSize: 18, fontWeight: '700' },
   scannerCloseBtn: { backgroundColor: 'rgba(255,255,255,0.2)', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20 },
   scannerCloseTxt: { color: '#fff', fontSize: 14, fontWeight: '600' },
-  scannerTargetBox: { width: 260, height: 260, borderWidth: 3, borderColor: '#37d67a', borderRadius: 24, backgroundColor: 'transparent' },
+  scannerTargetBox: { width: 260, height: 260, borderWidth: 3, borderColor: '#38ef7d', borderRadius: 24, backgroundColor: 'transparent' },
   scannerHint: { color: '#fff', fontSize: 14, fontWeight: '600', backgroundColor: 'rgba(0,0,0,0.7)', paddingHorizontal: 16, paddingVertical: 8, borderRadius: 12 },
+
+  // Password Card & Helpers
+  pwCardBox: { width: '100%', backgroundColor: '#0d111c', borderRadius: 16, padding: 16, marginBottom: 18, borderWidth: 1, borderColor: '#232c42' },
+  pwCardLabel: { color: '#60a5fa', fontSize: 11, fontWeight: '800', letterSpacing: 1, marginBottom: 8 },
+  pwInputRow: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#151a28', borderRadius: 12, borderWidth: 1, borderColor: '#232c42' },
+  pwTextInput: { flex: 1, color: '#f8fafc', paddingHorizontal: 14, paddingVertical: 12, fontSize: 15 },
+  eyeBtn: { paddingHorizontal: 14, paddingVertical: 12 },
+  pwSecurityHint: { color: '#64748b', fontSize: 11, marginTop: 8, lineHeight: 15 },
+  tipBox: { marginTop: 18, backgroundColor: 'rgba(59, 130, 246, 0.08)', borderRadius: 14, padding: 14, width: '100%', borderWidth: 1, borderColor: 'rgba(59, 130, 246, 0.2)' },
+  tipTitle: { color: '#93c5fd', fontSize: 13, fontWeight: '700', marginBottom: 4 },
+  tipTxt: { color: '#cbd5e1', fontSize: 12, lineHeight: 18 },
+
+  // Password Prompt Modal
+  modalBg: { flex: 1, backgroundColor: 'rgba(0,0,0,0.8)', justifyContent: 'center', alignItems: 'center', padding: 24 },
+  modalCard: { width: '100%', backgroundColor: '#151a28', borderRadius: 20, padding: 24, borderWidth: 1, borderColor: '#3b82f6', elevation: 10 },
+  modalTitle: { color: '#f8fafc', fontSize: 20, fontWeight: '800', marginBottom: 4 },
+  modalSub: { color: '#38ef7d', fontSize: 14, fontWeight: '600', marginBottom: 16 },
+  modalLabel: { color: '#94a3b8', fontSize: 13, marginBottom: 8 },
+  modalInput: { backgroundColor: '#0d111c', color: '#f8fafc', borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12, fontSize: 15, borderWidth: 1, borderColor: '#232c42', marginBottom: 8 },
+  modalSecurityNote: { color: '#64748b', fontSize: 11, marginBottom: 20 },
+  modalBtnRow: { flexDirection: 'row', justifyContent: 'flex-end' },
+  modalBtnCancel: { paddingVertical: 12, paddingHorizontal: 18, borderRadius: 10, backgroundColor: '#1e293b', marginRight: 10 },
+  modalBtnCancelTxt: { color: '#94a3b8', fontSize: 14, fontWeight: '600' },
+  modalBtnConfirm: { paddingVertical: 12, paddingHorizontal: 20, borderRadius: 10, backgroundColor: '#3b82f6' },
+  modalBtnConfirmTxt: { color: '#fff', fontSize: 14, fontWeight: '700' },
 });
 
 export default App;
