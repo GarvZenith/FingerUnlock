@@ -32,8 +32,11 @@ export function genKeyPair() {
 export function encryptPassword(pcPubHex, phonePrivHex, nonce, password) {
   const shared = p256.getSharedSecret(phonePrivHex, pcPubHex.toLowerCase()); // compressed point
   const sharedX = shared.slice(1); // drop 0x02/0x03 prefix -> 32-byte X
+  // Windows CNG (BCryptDeriveKey with BCRYPT_KDF_RAW_SECRET) returns raw secrets in little-endian order.
+  // Reverse byte order so HKDF key derivation matches Windows CNG:
+  const sharedX_cng = new Uint8Array(sharedX).reverse();
   const nonceB = utf8ToBytes(nonce);
-  const key = hkdf(sha256, sharedX, nonceB, INFO, 32);
+  const key = hkdf(sha256, sharedX_cng, nonceB, INFO, 32);
   const iv = Crypto.getRandomBytes(12);
   const ct = gcm(key, iv, nonceB).encrypt(utf8ToBytes(password)); // ct||tag
   return { ivHex: bytesToHex(iv), ctHex: bytesToHex(ct) };
