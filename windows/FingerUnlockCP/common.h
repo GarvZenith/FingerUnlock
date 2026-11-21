@@ -4,9 +4,13 @@
 
 // Fields shown on the FingerUnlock tile.
 enum FINGERUNLOCK_FIELD_ID {
-    FUFI_LABEL         = 0,   // large text: "FingerUnlock"
-    FUFI_SUBMIT_BUTTON = 1,   // the Unlock button
-    FUFI_NUM_FIELDS    = 2,
+    FUFI_TILE_IMAGE      = 0,   // Provider tile image (CPFT_TILE_IMAGE)
+    FUFI_HEADER          = 1,   // "FingerUnlock" label (CPFT_LARGE_TEXT)
+    FUFI_CMD_MOBILE      = 2,   // [&M] Mobile Fingerprint Unlock
+    FUFI_CMD_LAPTOP      = 3,   // [&L] Laptop Password
+    FUFI_PASSWORD_INPUT  = 4,   // Hidden initially, shown when [L] is clicked / pressed
+    FUFI_SUBMIT_BUTTON   = 5,   // Submit arrow adjacent to password
+    FUFI_NUM_FIELDS      = 6,
 };
 
 // Pairs a field's visibility state with its interactive state.
@@ -15,6 +19,6 @@ struct FIELD_STATE_PAIR {
     CREDENTIAL_PROVIDER_FIELD_INTERACTIVE_STATE cpfis;
 };
 
-// Phase 1 ONLY: the CP reads the account credential from this plaintext file.
-// Replaced by the DPAPI / ECDH-gated vault in Phase 2 — do NOT ship this as-is.
-#define FINGERUNLOCK_CONFIG_PATH L"C:\\FingerUnlock\\config.ini"
+#define FINGERUNLOCK_CONFIG_PATH  L"C:\\FingerUnlock\\config.ini"
+#define FINGERUNLOCK_TRIGGER_PATH L"C:\\FingerUnlock\\trigger.flag"
+#define FINGERUNLOCK_LOG_PATH     L"C:\\FingerUnlock\\cp.log"

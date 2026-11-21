@@ -1,4 +1,4 @@
-# FingerUnlock installer — RUN AS ADMINISTRATOR.
+﻿# FingerUnlock installer — RUN AS ADMINISTRATOR.
 # Copies binaries, registers the credential provider, installs the push service as
 # a boot-time LocalSystem Windows service (so it's alive at the cold-boot logon
 # screen), generates a token, opens firewall + Tailscale page.
@@ -13,18 +13,26 @@ $svc   = 'FingerUnlockSvc'
 Write-Host "Installing FingerUnlock to $dst ..."
 New-Item -ItemType Directory -Force -Path $dst | Out-Null
 
-# 0) Stop anything from a previous install so we can overwrite the exe
+# 0) Stop anything from a previous install so we can overwrite the files
 if (Get-Service -Name $svc -ErrorAction SilentlyContinue) {
   Stop-Service -Name $svc -Force -ErrorAction SilentlyContinue
-  sc.exe delete $svc | Out-Null
+}
+$proc = Get-Process -Name $svc -ErrorAction SilentlyContinue
+if ($proc) {
+  $proc | Stop-Process -Force -ErrorAction SilentlyContinue
   Start-Sleep -Seconds 1
 }
 Unregister-ScheduledTask -TaskName 'FingerUnlock' -Confirm:$false -ErrorAction SilentlyContinue   # legacy per-user task
-Get-Process FingerUnlockSvc -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 
-# 1) Binaries
+# 1) Binaries & Assets
 Copy-Item "$src\FingerUnlockCP.dll"  "$dst\" -Force
 Copy-Item "$src\FingerUnlockSvc.exe" "$dst\" -Force
+Copy-Item "$src\tile.bmp"            "$dst\" -Force
+Remove-Item "$dst\icon.bmp" -Force -ErrorAction SilentlyContinue
+
+# Ensure user Garv's avatar stays clean and default
+Remove-Item 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\*' -Recurse -Force -ErrorAction SilentlyContinue
+Get-ChildItem 'C:\ProgramData\Microsoft\User Account Pictures\S-1-5-21-*-*.png' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 
 # 2) Register the credential provider (machine-wide)
 $clsPath  = "HKLM:\SOFTWARE\Classes\CLSID\$clsid"
@@ -58,9 +66,18 @@ netsh advfirewall firewall add rule name="FingerUnlock" dir=in action=allow prot
 
 # 5) Boot-SYSTEM Windows service (runs in session 0, before anyone logs in ->
 #    cold-boot unlock; lock/logon/logoff detected via WTS session notifications)
-New-Service -Name $svc -BinaryPathName "`"$dst\FingerUnlockSvc.exe`" --service" `
-            -DisplayName 'FingerUnlock' -StartupType Automatic | Out-Null
-Start-Service -Name $svc
+if (-not (Get-Service -Name $svc -ErrorAction SilentlyContinue)) {
+  New-Service -Name $svc -BinaryPathName "`"$dst\FingerUnlockSvc.exe`" --service" `
+              -DisplayName 'FingerUnlock' -StartupType Automatic | Out-Null
+} else {
+  sc.exe config $svc binPath= "`"$dst\FingerUnlockSvc.exe`" --service" start= auto | Out-Null
+}
+Start-Sleep -Milliseconds 500
+try {
+  Start-Service -Name $svc
+} catch {
+  Write-Warning "Service start queued: $($_.Exception.Message)"
+}
 
 # 6) Pairing info + Tailscale
 Write-Host ""

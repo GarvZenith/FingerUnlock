@@ -1,6 +1,7 @@
 #include "CFingerUnlockProvider.h"
 #include "CFingerUnlockCredential.h"
 #include "helpers.h"
+#include "guid.h"
 #include "dll.h"
 #include <shlwapi.h>   // QISearch / QITAB
 #include <new>
@@ -44,8 +45,37 @@ ULONG CFingerUnlockProvider::Release()
 
 HRESULT CFingerUnlockProvider::QueryInterface(REFIID riid, void** ppv)
 {
-    static const QITAB qit[] = { QITABENT(CFingerUnlockProvider, ICredentialProvider), {0} };
+    static const QITAB qit[] = {
+        QITABENT(CFingerUnlockProvider, ICredentialProvider),
+        QITABENT(CFingerUnlockProvider, ICredentialProviderFilter),
+        {0}
+    };
     return QISearch(this, qit, riid, ppv);
+}
+
+HRESULT CFingerUnlockProvider::Filter(CREDENTIAL_PROVIDER_USAGE_SCENARIO cpus,
+                                      DWORD,
+                                      GUID* rgclsidProviders,
+                                      BOOL* rgbAllow,
+                                      DWORD cProviders)
+{
+    if (cpus == CPUS_LOGON || cpus == CPUS_UNLOCK_WORKSTATION) {
+        for (DWORD i = 0; i < cProviders; i++) {
+            if (!IsEqualCLSID(rgclsidProviders[i], CLSID_FingerUnlock)) {
+                // Filter out built-in password / PIN / other credential providers so
+                // the lock screen shows ONLY the clean blur FingerUnlock tile,
+                // completely eliminating the bottom-left corner user tile!
+                rgbAllow[i] = FALSE;
+            }
+        }
+    }
+    return S_OK;
+}
+
+HRESULT CFingerUnlockProvider::UpdateRemoteCredential(const CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION*,
+                                                      CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION*)
+{
+    return E_NOTIMPL;
 }
 
 HRESULT CFingerUnlockProvider::SetUsageScenario(CREDENTIAL_PROVIDER_USAGE_SCENARIO cpus, DWORD)
@@ -119,19 +149,41 @@ DWORD WINAPI CFingerUnlockProvider::_WatcherThreadProc(LPVOID pv)
     return 0;
 }
 
-// Poll for the flag file ~ every 400 ms. On seeing it: delete it (one signal =
-// one unlock), mark auto-logon, and tell LogonUI to re-read our credentials.
+// Poll for the flag file and handle keyboard shortcuts [M] / [L].
 void CFingerUnlockProvider::_WatchLoop()
 {
+    bool bKeyLWasUp = false;
+    bool bKeyMWasUp = false;
+
     for (;;) {
-        if (WaitForSingleObject(_hStopEvent, 150) == WAIT_OBJECT_0)
+        if (WaitForSingleObject(_hStopEvent, 50) == WAIT_OBJECT_0)
             break;   // stop requested
 
+        // 1. External unlock signal (phone approved via ECDH or token)
         if (GetFileAttributesW(FINGERUNLOCK_FLAG_PATH) != INVALID_FILE_ATTRIBUTES) {
             DeleteFileW(FINGERUNLOCK_FLAG_PATH);
             InterlockedExchange(&_bAutoLogon, 1);
             if (_pcpe)
                 _pcpe->CredentialsChanged(_upAdviseContext);
+        }
+
+        // 2. Keyboard shortcut polling (M / L keys) while waiting for choice
+        if (_pCredential && _pCredential->IsWaitingForChoice()) {
+            bool lDown = ((GetAsyncKeyState('L') & 0x8000) != 0);
+            bool mDown = ((GetAsyncKeyState('M') & 0x8000) != 0);
+
+            // Require key to be released before registering a new press
+            // (prevents trailing 'L' from Win+L lock shortcut from triggering!)
+            if (!lDown) bKeyLWasUp = true;
+            if (!mDown) bKeyMWasUp = true;
+
+            if (bKeyMWasUp && mDown) {
+                bKeyMWasUp = false;
+                _pCredential->TriggerChoice(FUFI_CMD_MOBILE);
+            } else if (bKeyLWasUp && lDown) {
+                bKeyLWasUp = false;
+                _pCredential->TriggerChoice(FUFI_CMD_LAPTOP);
+            }
         }
     }
 }

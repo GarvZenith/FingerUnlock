@@ -1,6 +1,7 @@
 @echo off
 :: FingerUnlock 1-Click Double-Click Installer Launcher
 :: Auto-elevates to Administrator and executes install.ps1
+:: Updated: 11/20/2026
 
 net session >nul 2>&1
 if %errorLevel% == 0 (

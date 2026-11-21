@@ -8,16 +8,24 @@
 #endif
 
 // ---- The tile's fields ------------------------------------------------------
-// A large label plus a submit button. No text boxes: the password comes from
-// the stored vault, not from the user typing at the lock screen.
+// Dynamic field layout: Clean [M] Mobile / [L] Laptop choice links, with password text
+// field revealed only on selecting [L].
 const CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR s_rgCredProvFieldDescriptors[FUFI_NUM_FIELDS] = {
-    { FUFI_LABEL,         CPFT_LARGE_TEXT,    (LPWSTR)L"FingerUnlock" },
-    { FUFI_SUBMIT_BUTTON, CPFT_SUBMIT_BUTTON, (LPWSTR)L"Unlock" },
+    { FUFI_TILE_IMAGE,     CPFT_TILE_IMAGE,    (LPWSTR)L"Logo" },
+    { FUFI_HEADER,         CPFT_LARGE_TEXT,    (LPWSTR)L"FingerUnlock" },
+    { FUFI_CMD_MOBILE,     CPFT_COMMAND_LINK,  (LPWSTR)L"[&M] Mobile Fingerprint Unlock" },
+    { FUFI_CMD_LAPTOP,     CPFT_COMMAND_LINK,  (LPWSTR)L"[&L] Laptop Password" },
+    { FUFI_PASSWORD_INPUT, CPFT_PASSWORD_TEXT, (LPWSTR)L"Password" },
+    { FUFI_SUBMIT_BUTTON,  CPFT_SUBMIT_BUTTON, (LPWSTR)L"Unlock" },
 };
 
 const FIELD_STATE_PAIR s_rgFieldStatePairs[FUFI_NUM_FIELDS] = {
-    { CPFS_DISPLAY_IN_BOTH,          CPFIS_NONE },   // label
-    { CPFS_DISPLAY_IN_SELECTED_TILE, CPFIS_NONE },   // submit button
+    { CPFS_DISPLAY_IN_BOTH,          CPFIS_NONE },    // FUFI_TILE_IMAGE: circular transparent icon
+    { CPFS_DISPLAY_IN_BOTH,          CPFIS_NONE },    // FUFI_HEADER: "FingerUnlock" label
+    { CPFS_DISPLAY_IN_BOTH,          CPFIS_FOCUSED }, // FUFI_CMD_MOBILE: [&M] Mobile Unlock (focused by default)
+    { CPFS_DISPLAY_IN_BOTH,          CPFIS_NONE },    // FUFI_CMD_LAPTOP: [&L] Laptop Password
+    { CPFS_HIDDEN,                   CPFIS_NONE },    // FUFI_PASSWORD_INPUT: password input hidden until [L] is activated
+    { CPFS_HIDDEN,                   CPFIS_NONE },    // FUFI_SUBMIT_BUTTON: submit button hidden until [L] is activated
 };
 
 HRESULT FieldDescriptorCoAllocCopy(const CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR& rcpfd,

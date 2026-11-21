@@ -5,10 +5,11 @@ REM  Run this from an "x64 Native Tools Command Prompt for VS" (so cl.exe and th
 REM  Windows SDK are on PATH). Produces a 64-bit COM DLL.
 REM ============================================================================
 setlocal
+rc.exe /nologo FingerUnlockCP.rc
 cl /nologo /LD /EHsc /W3 /DUNICODE /D_UNICODE ^
-   dll.cpp helpers.cpp CFingerUnlockProvider.cpp CFingerUnlockCredential.cpp ^
+   dll.cpp helpers.cpp CFingerUnlockProvider.cpp CFingerUnlockCredential.cpp FingerUnlockCP.res ^
    /link /DEF:FingerUnlockCP.def ^
-   ole32.lib shlwapi.lib secur32.lib advapi32.lib user32.lib crypt32.lib ^
+   ole32.lib shlwapi.lib secur32.lib advapi32.lib user32.lib gdi32.lib crypt32.lib ^
    /OUT:FingerUnlockCP.dll
 
 if %ERRORLEVEL%==0 (

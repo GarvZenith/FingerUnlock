@@ -42,6 +42,9 @@ public:
                        const FIELD_STATE_PAIR* rgfsp);
     CFingerUnlockCredential();
 
+    bool IsWaitingForChoice() const { return _bWaitingForChoice; }
+    void TriggerChoice(DWORD dwFieldID);
+
 private:
     ~CFingerUnlockCredential();
     LONG                                   _cRef;
@@ -49,4 +52,6 @@ private:
     CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR   _rgFieldDescriptors[FUFI_NUM_FIELDS];
     FIELD_STATE_PAIR                       _rgFieldStatePairs[FUFI_NUM_FIELDS];
     ICredentialProviderCredentialEvents*   _pCredProvCredentialEvents;
+    WCHAR                                  _szManualPassword[256];
+    bool                                   _bWaitingForChoice;
 };

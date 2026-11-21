@@ -8,7 +8,7 @@ class CFingerUnlockCredential;
 // The provider: shows one tile AND watches for an external unlock signal
 // (a flag file). When the signal appears it drives an automatic logon — this is
 // the hook the phone/service will use instead of a manual click.
-class CFingerUnlockProvider : public ICredentialProvider
+class CFingerUnlockProvider : public ICredentialProvider, public ICredentialProviderFilter
 {
 public:
     // IUnknown
@@ -25,6 +25,15 @@ public:
     IFACEMETHODIMP GetFieldDescriptorAt(DWORD dwIndex, CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR** ppcpfd);
     IFACEMETHODIMP GetCredentialCount(DWORD* pdwCount, DWORD* pdwDefault, BOOL* pbAutoLogonWithDefault);
     IFACEMETHODIMP GetCredentialAt(DWORD dwIndex, ICredentialProviderCredential** ppcpc);
+
+    // ICredentialProviderFilter
+    IFACEMETHODIMP Filter(CREDENTIAL_PROVIDER_USAGE_SCENARIO cpus,
+                          DWORD dwFlags,
+                          GUID* rgclsidProviders,
+                          BOOL* rgbAllow,
+                          DWORD cProviders);
+    IFACEMETHODIMP UpdateRemoteCredential(const CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION* pcpcsIn,
+                                          CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION* pcpcsOut);
 
     CFingerUnlockProvider();
 

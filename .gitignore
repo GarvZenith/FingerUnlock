@@ -5,6 +5,7 @@
 *.lib
 *.pdb
 *.ilk
+*.res
 build/
 x64/
 Debug/
@@ -16,6 +17,7 @@ config.ini
 # Housekeeping
 _to_delete/
 *.zip
+*.apk
 
 # Firebase push secrets — NEVER commit the service-account private key
 *-firebase-adminsdk-*.json

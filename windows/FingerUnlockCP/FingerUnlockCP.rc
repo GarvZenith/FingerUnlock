@@ -1,0 +1,4 @@
+#include <windows.h>
+
+// Embedded 32-bit premultiplied circular tile icon
+101 RCDATA "tile.bmp"
