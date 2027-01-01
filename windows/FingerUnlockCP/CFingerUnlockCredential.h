@@ -53,5 +53,7 @@ private:
     FIELD_STATE_PAIR                       _rgFieldStatePairs[FUFI_NUM_FIELDS];
     ICredentialProviderCredentialEvents*   _pCredProvCredentialEvents;
     WCHAR                                  _szManualPassword[256];
+    WCHAR                                  _szPasswordPreview[280];
     bool                                   _bWaitingForChoice;
+    bool                                   _bShowPassword;
 };

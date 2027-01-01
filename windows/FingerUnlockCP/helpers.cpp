@@ -11,12 +11,14 @@
 // Dynamic field layout: Clean [M] Mobile / [L] Laptop choice links, with password text
 // field revealed only on selecting [L].
 const CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR s_rgCredProvFieldDescriptors[FUFI_NUM_FIELDS] = {
-    { FUFI_TILE_IMAGE,     CPFT_TILE_IMAGE,    (LPWSTR)L"Logo" },
-    { FUFI_HEADER,         CPFT_LARGE_TEXT,    (LPWSTR)L"FingerUnlock" },
-    { FUFI_CMD_MOBILE,     CPFT_COMMAND_LINK,  (LPWSTR)L"[&M] Mobile Fingerprint Unlock" },
-    { FUFI_CMD_LAPTOP,     CPFT_COMMAND_LINK,  (LPWSTR)L"[&L] Laptop Password" },
-    { FUFI_PASSWORD_INPUT, CPFT_PASSWORD_TEXT, (LPWSTR)L"Password" },
-    { FUFI_SUBMIT_BUTTON,  CPFT_SUBMIT_BUTTON, (LPWSTR)L"Unlock" },
+    { FUFI_TILE_IMAGE,       CPFT_TILE_IMAGE,    (LPWSTR)L"Logo" },
+    { FUFI_HEADER,           CPFT_LARGE_TEXT,    (LPWSTR)L"FingerUnlock" },
+    { FUFI_CMD_MOBILE,       CPFT_COMMAND_LINK,  (LPWSTR)L"[&M] Mobile Fingerprint Unlock" },
+    { FUFI_CMD_LAPTOP,       CPFT_COMMAND_LINK,  (LPWSTR)L"[&L] Laptop Password" },
+    { FUFI_PASSWORD_INPUT,   CPFT_PASSWORD_TEXT, (LPWSTR)L"Password" },
+    { FUFI_SUBMIT_BUTTON,    CPFT_SUBMIT_BUTTON, (LPWSTR)L"Unlock" },
+    { FUFI_SHOW_PASSWORD,    CPFT_CHECKBOX,      (LPWSTR)L"Show password" },
+    { FUFI_PASSWORD_PREVIEW, CPFT_SMALL_TEXT,    (LPWSTR)L"" },
 };
 
 const FIELD_STATE_PAIR s_rgFieldStatePairs[FUFI_NUM_FIELDS] = {
@@ -26,6 +28,8 @@ const FIELD_STATE_PAIR s_rgFieldStatePairs[FUFI_NUM_FIELDS] = {
     { CPFS_DISPLAY_IN_BOTH,          CPFIS_NONE },    // FUFI_CMD_LAPTOP: [&L] Laptop Password
     { CPFS_HIDDEN,                   CPFIS_NONE },    // FUFI_PASSWORD_INPUT: password input hidden until [L] is activated
     { CPFS_HIDDEN,                   CPFIS_NONE },    // FUFI_SUBMIT_BUTTON: submit button hidden until [L] is activated
+    { CPFS_HIDDEN,                   CPFIS_NONE },    // FUFI_SHOW_PASSWORD: show/hide toggle hidden until [L] is activated
+    { CPFS_HIDDEN,                   CPFIS_NONE },    // FUFI_PASSWORD_PREVIEW: shown only when Show password is checked
 };
 
 HRESULT FieldDescriptorCoAllocCopy(const CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR& rcpfd,

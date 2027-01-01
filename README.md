@@ -42,11 +42,15 @@ Windows locks  ─▶  C# service detects it (SessionSwitch)  ─▶  Expo push 
 ## Repo layout
 ```
 ├─ FingerUnlock_Design.md          # architecture + roadmap
-├─ docs/                           # build & test guides (Phase 1, Phase 3)
+├─ docs/                           # build, test, & viva guides
 ├─ windows/FingerUnlockCP/         # C++ COM credential provider (unlocks Windows)
 ├─ windows/FingerUnlockSvc/        # C# service: lock-detect + push + approve/deny
 ├─ FingerUnlockApp/                # Expo / React Native app (push + fingerprint)
-└─ shared/                         # protocol + crypto notes            [TODO]
+├─ relay/                          # Node.js HTTP + WebSocket secure relay server
+├─ demo/                           # Safe browser viva simulator (ECDH + Relay UI)
+├─ tests/                          # Automated Node.js test suite (15 tests)
+├─ report/                         # MCA Mini Project Practical File (BMC353)
+└─ shared/                         # Protocol & cryptographic specification (PROTOCOL.md)
 ```
 
 ## Status
@@ -61,6 +65,9 @@ Windows locks  ─▶  C# service detects it (SessionSwitch)  ─▶  Expo push 
 - ✅ **Packaging** — one-click **`setup.bat`** / **`install.ps1`** (registers CP, installs the boot-SYSTEM service, generates a token, opens firewall + Tailscale) + **self-contained release package** (`FingerUnlock-v1.0.0-Windows.zip`). Phone = prebuilt APK (`FingerUnlock-v1.0.0-Android.apk`). See [GitHub Releases](https://github.com/GarvZenith/FingerUnlock/releases) & `docs/User_Installation_Guide.md`. ✔ tested
 
 ## Build & test
+- **Automated Test Suite (Crypto, Relay, Demo, Packaging):** `npm test` (15 passing tests in <1s).
+- **Safe Live Viva Simulator (Lab/Projector Demo):** `npm run demo` -> open `http://127.0.0.1:5595`.
+- **Viva Q&A and Hardware Demo Guide:** see `docs/COLLEGE_VIVA_GUIDE.md`.
 - Credential provider + service: see `docs/Phase1_Build_and_Test.md`.
 - Push app (FCM + EAS build): see `docs/Phase3_Push_Setup.md`.
 Develop and test in a VM with snapshots — a broken credential provider can lock the logon screen.

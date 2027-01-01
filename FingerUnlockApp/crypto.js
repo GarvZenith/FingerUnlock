@@ -25,18 +25,25 @@ export function genKeyPair() {
   return { privHex, pubHex };
 }
 
+export function getPubFromPriv(privHex) {
+  if (!privHex || typeof privHex !== 'string') return '';
+  try {
+    return bytesToHex(p256.getPublicKey(hexToBytes(privHex.trim()), false));
+  } catch {
+    return '';
+  }
+}
+
 // Encrypt the Windows password for the PC.
 //   sharedX = ECDH(phonePriv, pcPub).X
 //   key     = HKDF-SHA256(sharedX, salt = nonce, info = "FingerUnlock-v1", 32)
 //   blob    = AES-256-GCM(key, iv, password, aad = nonce)  -> ciphertext || tag
 export function encryptPassword(pcPubHex, phonePrivHex, nonce, password) {
   const shared = p256.getSharedSecret(phonePrivHex, pcPubHex.toLowerCase()); // compressed point
-  const sharedX = shared.slice(1); // drop 0x02/0x03 prefix -> 32-byte X
-  // Windows CNG (BCryptDeriveKey with BCRYPT_KDF_RAW_SECRET) returns raw secrets in little-endian order.
-  // Reverse byte order so HKDF key derivation matches Windows CNG:
-  const sharedX_cng = new Uint8Array(sharedX).reverse();
+  const sharedX = shared.slice(1); // drop 0x02/0x03 prefix -> 32-byte big-endian X
+  // .NET 8 ECDiffieHellman.DeriveRawSecretAgreement returns standard big-endian X on Windows.
   const nonceB = utf8ToBytes(nonce);
-  const key = hkdf(sha256, sharedX_cng, nonceB, INFO, 32);
+  const key = hkdf(sha256, sharedX, nonceB, INFO, 32);
   const iv = Crypto.getRandomBytes(12);
   const ct = gcm(key, iv, nonceB).encrypt(utf8ToBytes(password)); // ct||tag
   return { ivHex: bytesToHex(iv), ctHex: bytesToHex(ct) };

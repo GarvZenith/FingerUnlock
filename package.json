@@ -1,0 +1,13 @@
+{
+  "name": "fingerunlock-college-mini-project",
+  "version": "1.0.0",
+  "description": "FingerUnlock (BMC353 MCA Mini Project) — Biometric Windows Unlock via Android Fingerprint, ECDH-AES-GCM & COM Credential Provider",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "relay": "node relay/server.js",
+    "demo": "node demo/demo_server.js",
+    "desktop": "node windows/FingerUnlockDesktop/desktop_app.js"
+  },
+  "private": true,
+  "license": "MIT"
+}

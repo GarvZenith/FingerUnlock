@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FingerUnlock — MCA Mini Project Live Architecture & Crypto Simulator</title>
+  <style>
+    :root {
+      --bg: #0b0f1c;
+      --card: #151b2e;
+      --card-2: #1c243c;
+      --border: #2a3556;
+      --text: #eef2ff;
+      --muted: #94a3b8;
+      --green: #37d67a;
+      --blue: #3b6ef5;
+      --red: #ef4444;
+      --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Segoe UI', Roboto, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 14px;
+      margin-bottom: 18px;
+    }
+    .title { font-size: 20px; font-weight: 700; display: flex; align-items: center; gap: 10px; }
+    .pill {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(59,110,245,0.18);
+      color: #8ab4ff;
+      border: 1px solid rgba(59,110,245,0.4);
+    }
+    .pill.ok { background: rgba(55,214,122,0.16); color: var(--green); border-color: rgba(55,214,122,0.4); }
+    .pill.warn { background: rgba(239,68,68,0.16); color: #fca5a5; border-color: rgba(239,68,68,0.4); }
+    .grid {
+      display: grid;
+      grid-template-columns: 1.05fr 1.15fr 0.95fr;
+      gap: 16px;
+    }
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .panel h2 {
+      margin: 0;
+      font-size: 14px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: #a5b4fc;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .lockscreen {
+      background: linear-gradient(145deg, #101935, #0a1022);
+      border: 1px solid #334168;
+      border-radius: 12px;
+      padding: 22px 16px;
+      text-align: center;
+    }
+    .avatar {
+      width: 56px; height: 56px; border-radius: 50%;
+      margin: 0 auto 10px;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 24px; font-weight: 700;
+      background: #233058; border: 2px solid var(--blue);
+    }
+    .status-big { font-size: 18px; font-weight: 700; margin: 6px 0; }
+    .sub { font-size: 12px; color: var(--muted); }
+    .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
+    button {
+      border: none; border-radius: 8px; padding: 9px 13px;
+      font-size: 12.5px; font-weight: 600; cursor: pointer;
+      color: #fff; background: var(--blue);
+      transition: opacity .15s;
+    }
+    button:hover { opacity: 0.9; }
+    button.green { background: #16a34a; }
+    button.red { background: #dc2626; }
+    button.amber { background: #d97706; }
+    button.ghost { background: var(--card-2); border: 1px solid var(--border); }
+    .kv {
+      background: #0d1221;
+      border: 1px solid #222c49;
+      border-radius: 8px;
+      padding: 10px;
+      font-family: Consolas, monospace;
+      font-size: 11.5px;
+      line-height: 1.55;
+      word-break: break-all;
+    }
+    .kv b { color: #93c5fd; }
+    .phone-frame {
+      background: #0d111d;
+      border: 2px solid #2d385a;
+      border-radius: 22px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .phone-card {
+      background: var(--card-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+    }
+    .logbox {
+      background: #090d18;
+      border: 1px solid #202942;
+      border-radius: 8px;
+      padding: 10px;
+      height: 190px;
+      overflow-y: auto;
+      font-family: Consolas, monospace;
+      font-size: 11px;
+      line-height: 1.5;
+      color: #cbd5e1;
+    }
+    input[type=password] {
+      width: 100%; padding: 8px 10px; border-radius: 8px;
+      border: 1px solid var(--border); background: #0d1221; color: var(--text);
+      font-size: 12.5px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="title">
+      <span>🔐 FingerUnlock</span>
+      <span class="pill">MCA Mini Project (BMC353)</span>
+      <span id="relayBadge" class="pill ok">Relay: ONLINE</span>
+    </div>
+    <div class="sub">Real-Time ECDH (P-256) + HKDF-SHA256 + AES-256-GCM + WebSocket Relay Simulator</div>
+  </header>
+
+  <div class="grid">
+    <!-- LEFT: WINDOWS WORKSTATION -->
+    <section class="panel">
+      <h2>
+        <span>1. Windows Host (Svc + CP DLL)</span>
+        <span id="pcStatePill" class="pill ok">UNLOCKED</span>
+      </h2>
+      <div class="lockscreen">
+        <div class="avatar" id="avatarIcon">G</div>
+        <div id="pcName" style="font-weight:700;">GARV-WORKSTATION</div>
+        <div class="status-big" id="lockText" style="color:#37d67a;">Desktop Active</div>
+        <div class="sub" id="cpTileText">FingerUnlockCP.dll: Idle (Session Unlocked)</div>
+      </div>
+      <div class="btn-row">
+        <button onclick="api('/api/demo/lock')">🔒 Simulate Win+L Lock</button>
+        <button class="ghost" onclick="api('/api/demo/relay-unlock')">🌐 Test Relay Unlock</button>
+      </div>
+      <div class="kv" id="pcDetails">Loading PC state...</div>
+      <div class="sub" style="font-weight:600;">Windows Service Log (<code>C:\FingerUnlock\service.log</code>)</div>
+      <div class="logbox" id="logBox"></div>
+    </section>
+
+    <!-- CENTER: CRYPTO & PROTOCOL TELEMETRY -->
+    <section class="panel">
+      <h2>
+        <span>2. ECDH &amp; AES-256-GCM Telemetry</span>
+        <span id="pairPill" class="pill warn">UNPAIRED</span>
+      </h2>
+      <div class="kv" id="keyBox">Loading keys...</div>
+      <div class="kv" id="cryptoBox">No unlock transaction yet. Pair device, lock PC, then approve with fingerprint.</div>
+      <div class="btn-row">
+        <button class="amber" onclick="api('/api/demo/tamper')">⚠️ Simulate MITM Tamper Attack</button>
+      </div>
+      <div class="sub">
+        <b>Zero-Password-at-Rest Verification:</b> Windows password is never saved on PC disk. Phone derives shared secret via <code>P-256 ECDH</code>, derives session key via <code>HKDF-SHA256</code> with fresh 128-bit nonce salt, encrypts via <code>AES-256-GCM</code>, and PC wipes RAM after creating one-shot DPAPI <code>cred.bin</code>.
+      </div>
+    </section>
+
+    <!-- RIGHT: ANDROID PHONE APP -->
+    <section class="panel">
+      <h2>
+        <span>3. Android App (FingerUnlockApp)</span>
+        <span class="pill">BiometricPrompt</span>
+      </h2>
+      <div class="phone-frame">
+        <div class="phone-card">
+          <div style="font-weight:700; font-size:13px; margin-bottom:6px;">Step A: One-Time QR Pairing</div>
+          <div class="sub" style="margin-bottom:8px;">Exchanges P-256 public keys (`pcPub` &harr; `phonePub`).</div>
+          <button class="green" style="width:100%;" onclick="api('/api/demo/pair')">📷 Scan QR &amp; Pair Phone</button>
+        </div>
+
+        <div class="phone-card">
+          <div style="font-weight:700; font-size:13px; margin-bottom:6px;">Step B: Phone Biometric Vault</div>
+          <label class="sub" for="pwInput">Windows Account Password (SecureStore):</label>
+          <input id="pwInput" type="password" value="Garv@MCA#2026" style="margin-top:4px;" />
+        </div>
+
+        <div class="phone-card" id="promptCard">
+          <div style="font-weight:700; font-size:13px; margin-bottom:4px;" id="promptTitle">Standby — Monitoring PC</div>
+          <div class="sub" id="promptSub" style="margin-bottom:10px;">Tap Unlock Anytime or wait for Lock Push.</div>
+          <div class="btn-row">
+            <button class="green" style="flex:1;" onclick="approveUnlock()">👆 Scan Fingerprint &amp; Unlock</button>
+            <button class="red" onclick="api('/api/demo/deny')">✖ Deny</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    async function refresh() {
+      const res = await fetch('/api/demo/state');
+      const s = await res.json();
+
+      document.getElementById('pcName').textContent = `${s.machine} (${s.user})`;
+      document.getElementById('relayBadge').textContent = s.relayOnline ? `Relay :${s.relayPort} ONLINE` : 'Relay OFFLINE';
+      document.getElementById('relayBadge').className = 'pill ' + (s.relayOnline ? 'ok' : 'warn');
+
+      const pcPill = document.getElementById('pcStatePill');
+      const lockText = document.getElementById('lockText');
+      const cpTile = document.getElementById('cpTileText');
+      if (s.locked) {
+        pcPill.textContent = 'LOCKED';
+        pcPill.className = 'pill warn';
+        lockText.textContent = 'Workstation Locked';
+        lockText.style.color = '#fca5a5';
+        cpTile.textContent = 'FingerUnlockCP.dll: Watching unlock.flag (LogonUI Active)';
+      } else {
+        pcPill.textContent = 'UNLOCKED';
+        pcPill.className = 'pill ok';
+        lockText.textContent = 'Desktop Active';
+        lockText.style.color = '#37d67a';
+        cpTile.textContent = 'FingerUnlockCP.dll: Idle (Session Unlocked)';
+      }
+
+      const pairPill = document.getElementById('pairPill');
+      pairPill.textContent = s.paired ? 'ECDH PAIRED' : 'UNPAIRED';
+      pairPill.className = 'pill ' + (s.paired ? 'ok' : 'warn');
+
+      document.getElementById('pcDetails').innerHTML =
+        `<b>Device ID:</b> ${s.deviceId}<br>` +
+        `<b>Auth Token:</b> ${s.token}<br>` +
+        `<b>Pending Nonce:</b> ${s.pendingNonce || '(none)'}<br>` +
+        `<b>Relay WS:</b> ws://127.0.0.1:${s.relayPort}/laptop`;
+
+      document.getElementById('keyBox').innerHTML =
+        `<b>PC Static P-256 Pub (pcPub):</b><br>${s.pcPubShort}<br><br>` +
+        `<b>Phone P-256 Pub (phonePub):</b><br>${s.phonePubShort}`;
+
+      if (s.lastCrypto) {
+        const c = s.lastCrypto;
+        const ok = c.status === 'VERIFIED_AND_UNLOCKED';
+        document.getElementById('cryptoBox').innerHTML =
+          `<b>Last Transaction:</b> <span style="color:${ok ? '#37d67a' : '#fca5a5'}">${c.status}</span><br>` +
+          `<b>Challenge Nonce (Salt &amp; AAD):</b> ${c.nonce}<br>` +
+          `<b>ECDH Shared X (CNG LE):</b> ${c.sharedPrefix}<br>` +
+          `<b>HKDF-SHA256 Key:</b> ${c.keyPrefix}<br>` +
+          `<b>AES-256-GCM IV (12B):</b> ${c.ivHex}<br>` +
+          `<b>Ciphertext + 16B Tag:</b> ${c.ctHex}<br>` +
+          `<b>DPAPI Handoff:</b> ${c.credStatus}`;
+      }
+
+      document.getElementById('promptTitle').textContent = s.locked
+        ? `📲 Incoming Unlock Request: ${s.machine}`
+        : `✅ ${s.machine} Ready`;
+      document.getElementById('promptSub').textContent = s.locked
+        ? `Nonce ${s.pendingNonce ? s.pendingNonce.slice(0, 10) + '...' : ''} awaiting BiometricPrompt.`
+        : `Lock PC or tap button below to test on-demand biometric unlock.`;
+
+      document.getElementById('logBox').innerHTML = s.logs.map(l => `<div>${l}</div>`).join('');
+    }
+
+    async function api(path, body = {}) {
+      const r = await fetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      await refresh();
+      return r;
+    }
+
+    async function approveUnlock() {
+      const pw = document.getElementById('pwInput').value;
+      const r = await api('/api/demo/approve', { password: pw });
+      if (!r.ok) {
+        const d = await r.json();
+        alert(d.error || 'Pair phone first!');
+      }
+    }
+
+    refresh();
+    setInterval(refresh, 1500);
+  </script>
+</body>
+</html>

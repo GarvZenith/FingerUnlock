@@ -63,6 +63,8 @@ if (-not (Test-Path $cfg)) {
 # 4) Firewall
 netsh advfirewall firewall delete rule name="FingerUnlock" 2>$null | Out-Null
 netsh advfirewall firewall add rule name="FingerUnlock" dir=in action=allow protocol=TCP localport=5599 | Out-Null
+netsh advfirewall firewall delete rule name="FingerUnlock Companion" 2>$null | Out-Null
+netsh advfirewall firewall add rule name="FingerUnlock Companion" dir=in action=allow protocol=TCP localport=5598 | Out-Null
 
 # 5) Boot-SYSTEM Windows service (runs in session 0, before anyone logs in ->
 #    cold-boot unlock; lock/logon/logoff detected via WTS session notifications)
@@ -87,7 +89,8 @@ Write-Host "  Token : $token"
 Write-Host "  IP    : (this PC)"
 (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' }).IPAddress | ForEach-Object { Write-Host "          $_" }
 Write-Host ""
+Write-Host "Opening 1-Tap Pairing QR Code in your browser..."
+Start-Process -FilePath "$dst\FingerUnlockSvc.exe" -ArgumentList "--pair-qr"
 Write-Host "For unlock over the internet: install Tailscale on this PC AND your phone."
-Start-Process 'https://tailscale.com/download/windows'
 Write-Host "Test: lock with Win+L, and (for cold boot) reboot and unlock from the phone."
 Write-Host "To remove: run uninstall.ps1 as admin."

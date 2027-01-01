@@ -1,7 +1,8 @@
+import { DeviceEventEmitter } from 'react-native';
 import { registerRootComponent } from 'expo';
 import messaging from '@react-native-firebase/messaging';
-import notifee from '@notifee/react-native';
-import { showCall } from './fullscreen';
+import notifee, { EventType } from '@notifee/react-native';
+import { showCall, cancelLockNotification } from './fullscreen';
 import App from './App';
 
 // FCM data message while the app is in the BACKGROUND or KILLED -> full-screen call.
@@ -14,9 +15,21 @@ try {
   console.log('FCM setBackgroundMessageHandler init error:', e);
 }
 
-// Notifee requires a background event handler to be registered at the top level.
+// Handle notification tap / action button while app is backgrounded.
 try {
-  notifee.onBackgroundEvent(async () => {});
+  notifee.onBackgroundEvent(async ({ type, detail }) => {
+    if (type === EventType.PRESS || type === EventType.ACTION_PRESS) {
+      const d = detail.notification?.data;
+      if (detail.pressAction?.id === 'no') {
+        await cancelLockNotification();
+        return;
+      }
+      if (d && d.type === 'unlock') {
+        global.__fuPendingUnlock = { ...d, ts: Date.now() };
+        DeviceEventEmitter.emit('fu_notif_unlock', d);
+      }
+    }
+  });
 } catch (e) {
   console.log('Notifee onBackgroundEvent init error:', e);
 }

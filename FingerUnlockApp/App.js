@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, Component } from 'react';
 import {
   Text, View, TextInput, TouchableOpacity, StyleSheet, ScrollView, Platform, Linking, Alert, BackHandler, ToastAndroid,
-  Vibration, Animated, Easing, Modal,
+  Vibration, Animated, Easing, Modal, DeviceEventEmitter, AppState,
 } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as LocalAuthentication from 'expo-local-authentication';
@@ -11,12 +11,18 @@ import * as SecureStore from 'expo-secure-store';
 import Constants from 'expo-constants';
 import messaging from '@react-native-firebase/messaging';
 import notifee, { EventType } from '@notifee/react-native';
-import { genKeyPair, encryptPassword } from './crypto';
-import { showStickyNotification } from './fullscreen';
+import { genKeyPair, getPubFromPriv, encryptPassword } from './crypto';
+import { showStickyNotification, showLockNotification, cancelLockNotification } from './fullscreen';
 
 const PORT = '5599';
-const DEFAULT_RELAY_URL = 'http://localhost:5590';
+const DEFAULT_RELAY_URL = 'https://relay-production-c3358010.up.railway.app';
 const TAILSCALE_PLAY = 'https://play.google.com/store/apps/details?id=com.tailscale.ipn';
+
+function normalizeRelayUrl(u) {
+  const s = (u || '').trim().replace(/^wss:\/\//i, 'https://').replace(/^ws:\/\//i, 'http://').replace(/\/+$/, '');
+  if (!s || /localhost:5590|127\.0\.0\.1:5590/i.test(s)) return DEFAULT_RELAY_URL;
+  return s;
+}
 
 try {
   Notifications.setNotificationHandler({
@@ -30,18 +36,25 @@ try {
 
 // ---- storage (module-level so the cold-start handler can use it) ----
 async function loadLaptops() {
-  try { const s = await SecureStore.getItemAsync('fu_laptops'); return s ? JSON.parse(s) : []; }
-  catch { return []; }
+  try {
+    const s = await SecureStore.getItemAsync('fu_laptops');
+    const arr = s ? JSON.parse(s) : [];
+    return Array.isArray(arr) ? arr.map((l) => ({ ...l, relayUrl: normalizeRelayUrl(l.relayUrl) })) : [];
+  } catch { return []; }
 }
 async function saveLaptops(list) {
-  await SecureStore.setItemAsync('fu_laptops', JSON.stringify(list));
+  const enriched = (list || []).map((l) => {
+    const pub = l.pub || (l.priv ? getPubFromPriv(l.priv) : '');
+    return pub ? { ...l, pub } : l;
+  });
+  await SecureStore.setItemAsync('fu_laptops', JSON.stringify(enriched));
   if (Platform.OS === 'android') {
     try {
       const NativeModules = require('react-native').NativeModules;
       if (NativeModules.SharedPreferences) {
-        NativeModules.SharedPreferences.setItem('laptops_json', JSON.stringify(list || []));
-        if (list && list.length > 0) {
-          const l = list[0];
+        NativeModules.SharedPreferences.setItem('laptops_json', JSON.stringify(enriched));
+        if (enriched.length > 0) {
+          const l = enriched[0];
           NativeModules.SharedPreferences.setItem('deviceId', l.deviceId || '');
           NativeModules.SharedPreferences.setItem('ip', l.ip || '');
           NativeModules.SharedPreferences.setItem('tailscaleIp', l.tailscaleIp || '');
@@ -53,79 +66,171 @@ async function saveLaptops(list) {
   }
 }
 
-// Parallel Transport Racing Manager (LAN, Hotspot, Relay Server, Tailscale)
-async function postTo(l, path, extra = {}, timeoutMs = 4000) {
-  if (!l) throw new Error('No laptop configuration provided');
+function getBaseEndpoints(l) {
+  const direct = [];
+  if (l.ip) direct.push(`http://${l.ip}:${PORT}`);
+  direct.push(`http://192.168.43.1:${PORT}`);
+  direct.push(`http://192.168.49.1:${PORT}`);
+  if (l.tailscaleIp && l.tailscaleIp !== l.ip) direct.push(`http://${l.tailscaleIp}:${PORT}`);
+  const relay = normalizeRelayUrl(l.relayUrl);
+  const dedup = (arr) => Array.from(new Set(arr.filter(Boolean)));
+  return { direct: dedup(direct), relay };
+}
 
+function postSingleBase(baseUrl, path, extra = {}, l, timeoutMs = 4000) {
   const requestId = `req_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
   const payload = { ...extra, token: l.token || '', deviceId: l.deviceId || '', requestId };
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  return fetch(`${baseUrl}/${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Token': l.token || '' },
+    body: JSON.stringify(payload),
+    signal: ctrl.signal,
+  })
+    .then((res) => {
+      clearTimeout(t);
+      res.baseUrl = baseUrl;
+      return res;
+    })
+    .catch((err) => {
+      clearTimeout(t);
+      throw err;
+    });
+}
 
-  const endpoints = [];
-
-  // 1. Direct Local LAN Endpoint
-  if (l.ip) {
-    endpoints.push({ type: 'lan', url: `http://${l.ip}:${PORT}/${path}` });
-  }
-
-  // 2. Phone Hotspot Gateways
-  endpoints.push({ type: 'hotspot', url: `http://192.168.43.1:${PORT}/${path}` });
-  endpoints.push({ type: 'hotspot', url: `http://192.168.49.1:${PORT}/${path}` });
-
-  // 3. Tailscale Legacy Fallback Endpoint
-  if (l.tailscaleIp && l.tailscaleIp !== l.ip) {
-    endpoints.push({ type: 'tailscale', url: `http://${l.tailscaleIp}:${PORT}/${path}` });
-  }
-
-  // 4. Self-Hosted Secure Relay Endpoint
-  const relayBaseUrl = l.relayUrl || DEFAULT_RELAY_URL;
-  endpoints.push({ type: 'relay', url: `${relayBaseUrl}/${path}` });
-
-  // Deduplicate endpoints by URL
-  const uniqueEndpoints = [];
-  const seen = new Set();
-  for (const ep of endpoints) {
-    if (!seen.has(ep.url)) {
-      seen.add(ep.url);
-      uniqueEndpoints.push(ep);
-    }
-  }
-
+function raceBaseUrls(baseUrls, path, extra = {}, l, timeoutMs = 4000) {
+  if (!baseUrls || baseUrls.length === 0) return Promise.reject(new Error('No endpoints available'));
   return new Promise((resolve, reject) => {
     let completed = 0;
     let resolved = false;
+    let lastStatus = 0;
     const errors = [];
 
-    uniqueEndpoints.forEach((ep) => {
-      const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), timeoutMs);
-      fetch(ep.url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Token': l.token || '' },
-        body: JSON.stringify(payload),
-        signal: ctrl.signal,
-      })
+    baseUrls.forEach((base) => {
+      postSingleBase(base, path, extra, l, timeoutMs)
         .then((res) => {
-          clearTimeout(t);
           if (res.ok && !resolved) {
             resolved = true;
             resolve(res);
           } else if (!resolved) {
+            lastStatus = res.status;
             completed++;
-            if (completed === uniqueEndpoints.length) {
-              reject(new Error(`All transports failed (${res.status})`));
+            if (completed === baseUrls.length) {
+              reject(errors[0] || new Error(`All transports failed (${lastStatus || 'network'})`));
             }
           }
         })
         .catch((err) => {
-          clearTimeout(t);
           errors.push(err);
           completed++;
-          if (completed === uniqueEndpoints.length && !resolved) {
-            reject(errors[0] || new Error('Connection failed on all transports'));
+          if (completed === baseUrls.length && !resolved) {
+            reject(new Error(lastStatus ? `Transport failed (${lastStatus})` : (errors[0]?.message || 'Connection failed on all transports')));
           }
         });
     });
   });
+}
+
+// Parallel Transport Racing Manager (LAN, Hotspot, Tailscale, Relay)
+async function postTo(l, path, extra = {}, timeoutMs = 4000) {
+  if (!l) throw new Error('No laptop configuration provided');
+  const { direct, relay } = getBaseEndpoints(l);
+  const all = Array.from(new Set([...direct, relay].filter(Boolean)));
+  return raceBaseUrls(all, path, extra, l, timeoutMs);
+}
+
+// Fast direct + delayed-relay race so LAN wins in ~15ms and mobile data falls back to Relay in 240ms
+async function raceFastEndpoint(l, path, extra = {}) {
+  const { direct, relay } = getBaseEndpoints(l);
+  const candidates = [];
+  direct.forEach((u) => candidates.push({ base: u, delay: 0, timeout: 900 }));
+  if (relay) candidates.push({ base: relay, delay: direct.length > 0 ? 240 : 0, timeout: 4000 });
+  if (candidates.length === 0) throw new Error('No endpoints available');
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let remaining = candidates.length;
+    let lastErr = null;
+    const timers = [];
+
+    candidates.forEach(({ base, delay, timeout }) => {
+      const t = setTimeout(() => {
+        if (settled) {
+          remaining--;
+          if (remaining === 0 && !settled) reject(lastErr || new Error('PC unreachable'));
+          return;
+        }
+        postSingleBase(base, path, extra, l, timeout)
+          .then((res) => {
+            if (res.ok && !settled) {
+              settled = true;
+              timers.forEach(clearTimeout);
+              resolve(res);
+            } else {
+              lastErr = new Error(`HTTP ${res.status}`);
+              remaining--;
+              if (remaining === 0 && !settled) reject(lastErr);
+            }
+          })
+          .catch((err) => {
+            lastErr = err;
+            remaining--;
+            if (remaining === 0 && !settled) reject(lastErr);
+          });
+      }, delay);
+      timers.push(t);
+    });
+  });
+}
+
+// Prefetch /challenge + /pair2 in parallel WHILE the user touches the fingerprint sensor
+async function prepareUnlockSession(l, presetNonce = '') {
+  if (!(l.pcPub && l.priv && l.pw)) return null;
+  const phonePub = l.pub || getPubFromPriv(l.priv);
+  let targetBase = '';
+  let activeNonce = presetNonce || '';
+  let activePcPub = l.pcPub;
+
+  if (!activeNonce) {
+    const chRes = await raceFastEndpoint(l, 'challenge', {});
+    targetBase = chRes.baseUrl || normalizeRelayUrl(l.relayUrl);
+    activeNonce = JSON.parse(await chRes.text()).nonce || '';
+    if (!activeNonce) throw new Error('Empty challenge nonce');
+  } else {
+    try {
+      const infoRes = await raceFastEndpoint(l, 'info', {});
+      targetBase = infoRes.baseUrl || normalizeRelayUrl(l.relayUrl);
+    } catch {
+      targetBase = normalizeRelayUrl(l.relayUrl);
+    }
+  }
+
+  if (phonePub && targetBase) {
+    try {
+      const p2 = await postSingleBase(targetBase, 'pair2', { phonePub }, l, 2200);
+      if (p2 && p2.ok) {
+        const p2j = JSON.parse(await p2.text());
+        if (p2j && p2j.pcPub) activePcPub = p2j.pcPub;
+      }
+    } catch {}
+  }
+
+  return { targetBase, activeNonce, activePcPub };
+}
+
+// Single-transport E2E encrypted challenge -> approve flow (reuses prefetched session when ready)
+async function sendEncryptedUnlock(l, presetNonce = '', preflightPromise = null) {
+  if (!(l.pcPub && l.priv && l.pw)) {
+    return postTo(l, 'unlock', {}, 4500);
+  }
+  const prep = preflightPromise ? await preflightPromise : await prepareUnlockSession(l, presetNonce);
+  const { targetBase, activeNonce, activePcPub } = prep;
+  const { ivHex, ctHex } = encryptPassword(activePcPub, l.priv, activeNonce, l.pw);
+  const extra = { nonce: activeNonce, iv: ivHex, ct: ctHex };
+  const res = await postSingleBase(targetBase, 'approve', extra, l, 4000);
+  if (!res.ok) throw new Error(`approve ${res.status}`);
+  return res;
 }
 
 // Fast Reachability Validation for Offline Biometric Guard
@@ -138,9 +243,9 @@ async function isLaptopReachable(l) {
     // If local/direct pings fail, check self-hosted relay presence endpoint
     if (l.deviceId) {
       try {
-        const relayBaseUrl = l.relayUrl || DEFAULT_RELAY_URL;
+        const relayBaseUrl = normalizeRelayUrl(l.relayUrl);
         const ctrl = new AbortController();
-        const t = setTimeout(() => ctrl.abort(), 1500);
+        const t = setTimeout(() => ctrl.abort(), 3000);
         const r = await fetch(`${relayBaseUrl}/status/${l.deviceId}`, { signal: ctrl.signal });
         clearTimeout(t);
         if (r.ok) {
@@ -175,8 +280,7 @@ function App() {
   const isScanningThrottled = useRef(false);
   const ring = useRef(new Animated.Value(0)).current;
   const fcmRef = useRef('');                          // FCM device token (native full-screen path)
-
-  const autoUnlockedRef = useRef(false);
+  const prevLockedRef = useRef({});                   // tracks lock state transitions per laptop for instant local push
 
   const refresh = async () => {
     const list = await loadLaptops();
@@ -184,14 +288,22 @@ function App() {
     if (list && list.length > 0) {
       await saveLaptops(list);
     }
+    if (Platform.OS === 'android') {
+      try {
+        const NativeModules = require('react-native').NativeModules;
+        if (NativeModules.SharedPreferences && NativeModules.SharedPreferences.startTriggerMonitor) {
+          NativeModules.SharedPreferences.startTriggerMonitor();
+        }
+      } catch {}
+    }
     return list;
   };
 
   useEffect(() => { refresh(); }, []);
 
-  // Re-check each PC every 3s so a card flips offline->online on its own
+  // Re-check each PC every 1.2s so card status, lock notifications, and [M] overlay triggers fire immediately
   useEffect(() => {
-    const id = setInterval(() => setTick((t) => t + 1), 3000);
+    const id = setInterval(() => setTick((t) => t + 1), 1200);
     return () => clearInterval(id);
   }, []);
 
@@ -207,53 +319,46 @@ function App() {
       return;
     }
 
-    // Offline Biometric Guard
-    const reachable = await isLaptopReachable(lap);
-    if (!reachable) {
-      ToastAndroid.show('PC is Offline — Cannot Unlock', ToastAndroid.SHORT);
-      return;
-    }
-
+    // Start challenge + /pair2 prefetch IN PARALLEL while BiometricPrompt waits for finger!
+    const preflight = prepareUnlockSession(lap, nonce || '').catch((err) => ({ __err: err }));
     const r = await LocalAuthentication.authenticateAsync({ promptMessage: `Unlock ${lap.name || lap.machine || 'laptop'}` });
     if (!r.success) return;
-    let extra = { nonce };
-    if (lap.pcPub && lap.priv && lap.pw) {
-      try { const { ivHex, ctHex } = encryptPassword(lap.pcPub, lap.priv, nonce, lap.pw); extra = { nonce, iv: ivHex, ct: ctHex }; } catch {}
-    }
-    try { await postTo(lap, 'approve', extra); } catch {}
+    try {
+      const resolved = await preflight;
+      if (resolved && resolved.__err) throw resolved.__err;
+      const res = await sendEncryptedUnlock(lap, nonce || '', resolved ? Promise.resolve(resolved) : null);
+      ToastAndroid.show(res.ok ? `Unlock sent to ${lap.name || lap.machine || lap.ip}` : `Failed (${res.status})`, ToastAndroid.SHORT);
+    } catch (e) { ToastAndroid.show('PC Offline / Failed: ' + e.message, ToastAndroid.SHORT); }
     await Notifications.dismissAllNotificationsAsync();
   }
 
-  // Tap a laptop card -> fingerprint -> unlock on demand (uses the token-only /unlock).
+  // Tap a laptop card -> fingerprint -> instant unlock (challenge prefetched during scan)
   async function unlockNow(l) {
     if (!l) return;
 
-    // Offline Biometric Guard: Check reachability before opening biometric prompt!
-    const reachable = await isLaptopReachable(l);
-    if (!reachable) {
-      ToastAndroid.show('PC is Offline — Cannot Unlock', ToastAndroid.SHORT);
-      return;
+    const st = status[l.id];
+    if (st && st.online === false) {
+      const stillOffline = !(await isLaptopReachable(l));
+      if (stillOffline) {
+        ToastAndroid.show('PC is Offline — Cannot Unlock', ToastAndroid.SHORT);
+        return;
+      }
     }
 
+    // Prefetch /challenge + /pair2 concurrently while user places thumb on sensor!
+    const preflight = prepareUnlockSession(l).catch((err) => ({ __err: err }));
     const r = await LocalAuthentication.authenticateAsync({ promptMessage: `Unlock ${l.name || l.machine || 'laptop'}` });
     if (!r.success) return;
 
     try {
-      let res;
-      if (l.pcPub && l.priv && l.pw) {
-        const cr = await postTo(l, 'challenge', {}, 3000);
-        if (!cr.ok) throw new Error(`challenge ${cr.status}`);
-        const { nonce } = JSON.parse(await cr.text());
-        const { ivHex, ctHex } = encryptPassword(l.pcPub, l.priv, nonce, l.pw);
-        res = await postTo(l, 'approve', { nonce, iv: ivHex, ct: ctHex }, 3000);
-      } else {
-        res = await postTo(l, 'unlock', {}, 3000);   // fallback: token-only
-      }
+      const resolved = await preflight;
+      if (resolved && resolved.__err) throw resolved.__err;
+      const res = await sendEncryptedUnlock(l, '', resolved ? Promise.resolve(resolved) : null);
       ToastAndroid.show(res.ok ? `Unlock sent to ${l.name || l.machine || l.ip}` : `Failed (${res.status})`, ToastAndroid.SHORT);
     } catch (e) { ToastAndroid.show('Failed: ' + e.message, ToastAndroid.SHORT); }
   }
 
-  function dropCall() { try { notifee.cancelAllNotifications(); } catch {} }
+  function dropCall() { try { cancelLockNotification(); notifee.cancelNotification('unlock_incoming'); } catch {} }
   async function showIncoming(machine, nonce) {
     dropCall();
     await handleUnlock(machine, nonce, 'yes');
@@ -364,18 +469,16 @@ function App() {
       }
       try {
         const projectId = Constants?.expoConfig?.extra?.eas?.projectId ?? Constants?.easConfig?.projectId;
-        setPushToken((await Notifications.getExpoPushTokenAsync(projectId ? { projectId } : undefined)).data);
+        const tok = (await Notifications.getExpoPushTokenAsync(projectId ? { projectId } : undefined)).data;
+        setPushToken(tok);
+        if (tok && list && list.length > 0) {
+          for (const l of list) {
+            try { await postTo(l, 'register', { pushToken: tok }, 2000); } catch {}
+          }
+        }
       } catch {}
       const lastResp = await Notifications.getLastNotificationResponseAsync();
-      const handled = await handleResponse(lastResp);
-
-      // Trigger automatic launch unlock if not handled by a fresh notification tap
-      if (!handled && list && list.length > 0 && !autoUnlockedRef.current) {
-        autoUnlockedRef.current = true;
-        setTimeout(() => {
-          unlockNow(list[0]);
-        }, 350);
-      }
+      await handleResponse(lastResp);
 
       checkForUpdate(false);
     })();
@@ -398,7 +501,9 @@ function App() {
       try {
         try { await messaging().requestPermission(); } catch {}
         await registerFcmAll();
-        await showStickyNotification();
+        if (Platform.OS !== 'android') {
+          await showStickyNotification();
+        }
         try {
           const initial = await notifee.getInitialNotification();
           const d = initial?.notification?.data;
@@ -417,7 +522,13 @@ function App() {
           unFg = notifee.onForegroundEvent(({ type, detail }) => {
             if (type === EventType.PRESS || type === EventType.ACTION_PRESS) {
               const d = detail.notification?.data;
-              if (d && d.type === 'unlock') showIncoming(d.machine, d.nonce);
+              if (d && d.type === 'unlock') {
+                if (detail.pressAction?.id === 'no') {
+                  dropCall();
+                } else {
+                  showIncoming(d.machine, d.nonce);
+                }
+              }
             }
           });
         } catch (e) { console.log('Notifee onForegroundEvent listener error:', e); }
@@ -435,6 +546,26 @@ function App() {
     };
   }, []);
 
+  // Consume background notification tap when app returns to foreground
+  useEffect(() => {
+    const consumePending = () => {
+      const p = global.__fuPendingUnlock;
+      if (p && Date.now() - p.ts < 45000) {
+        global.__fuPendingUnlock = null;
+        showIncoming(p.machine, p.nonce);
+      }
+    };
+    const subEvent = DeviceEventEmitter.addListener('fu_notif_unlock', (d) => {
+      global.__fuPendingUnlock = null;
+      if (d && d.type === 'unlock') showIncoming(d.machine, d.nonce);
+    });
+    const subState = AppState.addEventListener('change', (st) => {
+      if (st === 'active') consumePending();
+    });
+    consumePending();
+    return () => { subEvent.remove(); subState.remove(); };
+  }, []);
+
   // ---- poll status ----
   useEffect(() => {
     if (laptops.length === 0) return;
@@ -442,17 +573,62 @@ function App() {
     (async () => {
       const next = {};
       await Promise.all(laptops.map(async (l) => {
+        let resolvedInfo = null;
         try {
-          const res = await postTo(l, 'info', {}, 2000);
+          const res = await postTo(l, 'info', {}, 2200);
           if (res.ok) {
-            const j = JSON.parse(await res.text());
-            next[l.id] = { online: true, machine: j.machine, user: j.user, locked: j.locked, paired: j.paired };
-            if (j.machine && j.machine !== l.machine) {
-              const updated = laptops.map((x) => x.id === l.id ? { ...x, machine: j.machine } : x);
-              saveLaptops(updated); setLaptops(updated);
+            resolvedInfo = JSON.parse(await res.text());
+          }
+        } catch {}
+
+        // Remote fallback: query Railway /status/:deviceId if /info failed
+        if (!resolvedInfo && l.deviceId) {
+          try {
+            const relayBaseUrl = normalizeRelayUrl(l.relayUrl);
+            const ctrl = new AbortController();
+            const t = setTimeout(() => ctrl.abort(), 2500);
+            const r = await fetch(`${relayBaseUrl}/status/${encodeURIComponent(l.deviceId)}`, { signal: ctrl.signal });
+            clearTimeout(t);
+            if (r.ok) {
+              const rj = await r.json();
+              if (rj && rj.online) {
+                resolvedInfo = {
+                  online: true,
+                  machine: rj.machine || l.name,
+                  user: rj.user || 'Garv',
+                  locked: !!rj.locked,
+                  paired: true,
+                };
+              }
             }
-          } else next[l.id] = { online: false };
-        } catch { next[l.id] = { online: false }; }
+          } catch {}
+        }
+
+        if (resolvedInfo) {
+          const j = resolvedInfo;
+          next[l.id] = { online: true, machine: j.machine, user: j.user, locked: !!j.locked, paired: j.paired };
+
+          // Track lock transitions in JS too; native FingerUnlockWatchService handles lock notifications on Android
+          const wasLocked = !!prevLockedRef.current[l.id];
+          if (j.locked && !wasLocked) {
+            prevLockedRef.current[l.id] = true;
+            if (Platform.OS !== 'android') {
+              const pcLabel = j.machine || l.name || 'Laptop';
+              showLockNotification(pcLabel);
+            }
+          } else if (!j.locked && wasLocked) {
+            prevLockedRef.current[l.id] = false;
+            if (Platform.OS !== 'android') cancelLockNotification();
+            Notifications.dismissAllNotificationsAsync().catch(() => {});
+          }
+
+          if (j.machine && j.machine !== l.machine) {
+            const updated = laptops.map((x) => x.id === l.id ? { ...x, machine: j.machine } : x);
+            saveLaptops(updated); setLaptops(updated);
+          }
+        } else {
+          next[l.id] = { online: false };
+        }
       }));
       if (!cancelled) setStatus(next);
     })();
@@ -481,11 +657,13 @@ function App() {
         priv: privHex
       };
 
-      try {
-        await postTo(newLap, 'pair2', { phonePub: pubHex }, 3000);
-      } catch (e) {
-        console.log('Pair2 key exchange note:', e.message);
+      const pr = await postTo(newLap, 'pair2', { phonePub: pubHex }, 4500);
+      if (!pr || !pr.ok) {
+        throw new Error(`PC key exchange failed (HTTP ${pr ? pr.status : 'timeout'}). Make sure laptop is online.`);
       }
+      const pj = JSON.parse(await pr.text());
+      if (pj.pcPub) newLap.pcPub = pj.pcPub;
+      if (pj.deviceId) newLap.deviceId = pj.deviceId;
 
       const list = await loadLaptops();
       const idx = list.findIndex((l) => (l.deviceId && l.deviceId === newLap.deviceId) || l.id === newLap.id);
@@ -596,6 +774,15 @@ function App() {
       if (!pcPub) { Alert.alert('Pair failed', 'No public key returned'); return; }
       const updated = { ...draft, pcPub, priv: privHex, deviceId: deviceId || draft.deviceId };
       setDraft(updated);
+      if (orig?.id) {
+        const list = await loadLaptops();
+        const idx = list.findIndex((l) => l.id === orig.id);
+        if (idx >= 0) {
+          list[idx] = { ...list[idx], ...updated };
+          await saveLaptops(list);
+          await refresh();
+        }
+      }
       Alert.alert('Paired!', 'Hardened vault encryption enabled.');
     } catch (e) { Alert.alert('Pair error', e.message); }
   }
@@ -621,7 +808,24 @@ function App() {
         priv: privHex
       };
       (async () => {
-        try { await postTo(updated, 'pair2', { phonePub: pubHex }, 2000); } catch (e) {}
+        try {
+          const pr = await postTo(updated, 'pair2', { phonePub: pubHex }, 2500);
+          if (pr && pr.ok) {
+            const pj = JSON.parse(await pr.text());
+            if (pj.pcPub) updated.pcPub = pj.pcPub;
+            if (pj.deviceId) updated.deviceId = pj.deviceId;
+          }
+        } catch (e) {}
+        setDraft({ ...updated });
+        if (orig?.id) {
+          const list = await loadLaptops();
+          const idx = list.findIndex((l) => l.id === orig.id);
+          if (idx >= 0) {
+            list[idx] = { ...list[idx], ...updated };
+            await saveLaptops(list);
+            await refresh();
+          }
+        }
       })();
       setDraft(updated);
       Alert.alert('QR Paired!', `Laptop "${updated.name || updated.deviceId}" configuration imported.`);
@@ -660,6 +864,7 @@ function App() {
   }, [screen, draft, orig, incoming]);
 
   // ================= RENDER =================
+  let body = null;
   if (screen === 'incoming') {
     const inc = incoming || {};
     const lap = laptops.find((l) => l.machine && inc.machine && l.machine === inc.machine)
@@ -667,7 +872,7 @@ function App() {
     const title = lap?.name || inc.machine || 'Laptop';
     const scale = ring.interpolate({ inputRange: [0, 1], outputRange: [1, 2.5] });
     const haloOpacity = ring.interpolate({ inputRange: [0, 1], outputRange: [0.4, 0] });
-    return (
+    body = (
       <View style={styles.ringWrap}>
         <Text style={styles.ringTop}>UNLOCK REQUEST</Text>
 
@@ -697,10 +902,8 @@ function App() {
         </View>
       </View>
     );
-  }
-
-  if (screen === 'edit' && draft) {
-    return (
+  } else if (screen === 'edit' && draft) {
+    body = (
       <ScrollView contentContainerStyle={styles.c}>
         <Text style={styles.h}>{orig?.name || orig?.machine ? 'Edit laptop' : 'Add laptop'}</Text>
 
@@ -772,10 +975,8 @@ function App() {
         <TouchableOpacity style={styles.btnGhost} onPress={leaveEdit}><Text style={styles.btnGhostText}>Back</Text></TouchableOpacity>
       </ScrollView>
     );
-  }
-
-  if (screen === 'settings') {
-    return (
+  } else if (screen === 'settings') {
+    body = (
       <ScrollView contentContainerStyle={styles.c}>
         <Text style={styles.h}>⚙ Settings</Text>
         {laptops.length === 0 ? <Text style={styles.dim}>No laptops yet.</Text> : null}
@@ -796,11 +997,9 @@ function App() {
         <TouchableOpacity style={styles.btnGhost} onPress={() => setScreen('home')}><Text style={styles.btnGhostText}>Back</Text></TouchableOpacity>
       </ScrollView>
     );
-  }
-
-  // HOME
-  return (
-    <View style={{ flex: 1, backgroundColor: '#0b0e17' }}>
+  } else {
+    // HOME
+    body = (
       <ScrollView contentContainerStyle={styles.c}>
         <View style={styles.topbar}>
           <Text style={styles.title}>🔓 FingerUnlock</Text>
@@ -884,8 +1083,8 @@ function App() {
                 </View>
                 <View style={styles.pcInfoRow}>
                   <Text style={styles.pcInfoLabel}>Lock State</Text>
-                  <Text style={[styles.pcInfoVal, { color: st.locked ? '#ffb86c' : '#50fa7b' }]}>
-                    {st.locked ? '🔒 Locked (Ready)' : '🔓 Unlocked'}
+                  <Text style={[styles.pcInfoVal, { color: !isOnline ? '#94a3b8' : (st.locked ? '#ffb86c' : '#50fa7b') }]}>
+                    {!isOnline ? '⚪ Offline (Unknown)' : (st.locked ? '🔒 Locked (Ready)' : '🔓 Unlocked')}
                   </Text>
                 </View>
               </View>
@@ -911,6 +1110,12 @@ function App() {
           );
         })}
       </ScrollView>
+    );
+  }
+
+  return (
+    <View style={{ flex: 1, backgroundColor: '#0b0e17' }}>
+      {body}
 
       {/* FULL SCREEN CAMERA PAIRING SCANNER MODAL */}
       <Modal visible={scanning} animationType="slide" onRequestClose={() => setScanning(false)}>
@@ -918,7 +1123,7 @@ function App() {
           <CameraView
             style={StyleSheet.absoluteFillObject}
             facing="back"
-            onBarcodeScanned={handleBarCodeScanned}
+            onBarcodeScanned={scanning ? handleBarCodeScanned : undefined}
             barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
           />
           <View style={styles.scannerOverlay}>

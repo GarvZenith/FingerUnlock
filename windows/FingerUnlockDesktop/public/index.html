@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FingerUnlock — Windows Companion &amp; QR Pairing</title>
+  <style>
+    :root {
+      --bg: #0b101d; --card: #151c2f; --card2: #1b243c; --border: #2a3656;
+      --text: #f1f5f9; --muted: #94a3b8; --green: #22c55e; --blue: #3b82f6; --red: #ef4444; --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: 'Segoe UI', system-ui, sans-serif; background: var(--bg); color: var(--text); padding: 20px; }
+    header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: 12px; margin-bottom: 18px; }
+    .brand { font-size: 20px; font-weight: 700; display: flex; align-items: center; gap: 10px; }
+    .badges { display: flex; gap: 8px; flex-wrap: wrap; }
+    .pill { font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--card2); color: var(--muted); }
+    .pill.ok { color: #86efac; border-color: rgba(34,197,94,0.45); background: rgba(34,197,94,0.14); }
+    .pill.warn { color: #fca5a5; border-color: rgba(239,68,68,0.45); background: rgba(239,68,68,0.14); }
+    .grid { display: grid; grid-template-columns: 390px 1fr; gap: 18px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px; display: flex; flex-direction: column; gap: 12px; }
+    .card h2 { margin: 0; font-size: 14px; text-transform: uppercase; letter-spacing: .05em; color: #93c5fd; }
+    .qr-box { background: #fff; padding: 18px; border-radius: 14px; display: inline-flex; align-items: center; justify-content: center; margin: 0 auto; }
+    .sub { font-size: 12.5px; color: var(--muted); line-height: 1.5; }
+    .kv { background: #0d1323; border: 1px solid #222d4a; border-radius: 10px; padding: 12px; font-family: Consolas, monospace; font-size: 12px; line-height: 1.65; word-break: break-all; }
+    .kv b { color: #93c5fd; }
+    .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
+    button { border: none; border-radius: 8px; padding: 9px 14px; font-size: 13px; font-weight: 600; cursor: pointer; color: #fff; background: var(--blue); }
+    button.green { background: #16a34a; }
+    button.ghost { background: var(--card2); border: 1px solid var(--border); }
+    .log { background: #090d19; border: 1px solid #202a44; border-radius: 10px; padding: 10px; height: 220px; overflow-y: auto; font-family: Consolas, monospace; font-size: 11.5px; line-height: 1.55; color: #cbd5e1; }
+    .note { background: rgba(59,130,246,0.1); border: 1px solid rgba(59,130,246,0.3); border-radius: 10px; padding: 10px 12px; font-size: 12px; color: #cbd5e1; line-height: 1.45; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">🔐 FingerUnlock Windows Companion</div>
+    <div class="badges">
+      <span id="svcBadge" class="pill">Service: Checking...</span>
+      <span id="cpBadge" class="pill">Credential Provider: Checking...</span>
+      <span id="pairBadge" class="pill">Phone Key: Checking...</span>
+    </div>
+  </header>
+
+  <div class="grid">
+    <section class="card" style="text-align:center;">
+      <h2>1-Tap Phone Pairing QR (Offline)</h2>
+      <div class="sub">
+        Open <b>FingerUnlock</b> on your Android phone, enter your Windows login password <b>once</b>, and tap <b>Scan Laptop QR Code</b>. All IPs, Device ID, Token, and ECDH key transfer automatically!
+      </div>
+      <div id="qrWrap" class="qr-box">Loading QR...</div>
+      <div class="btn-row" style="justify-content:center;">
+        <button onclick="copyJson()">📋 Copy Pairing JSON</button>
+        <button class="ghost" onclick="toggleToken()">👁 Show/Hide Token</button>
+      </div>
+      <div class="note" style="text-align:left;">
+        <b>Password Note:</b> Windows never allows any app to read your login password from the OS (for security, Windows only stores an irreversible hash). You only type it once inside your phone's encrypted vault during pairing.
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Workstation &amp; Service Diagnostics</h2>
+      <div id="infoBox" class="kv">Loading...</div>
+      <div class="btn-row">
+        <button class="green" onclick="installService()">⚙ Install / Repair Windows Service (Admin)</button>
+        <button class="ghost" onclick="refresh()">🔄 Refresh Status</button>
+      </div>
+      <h2 style="margin-top:4px;">Live Service Log (<code>C:\FingerUnlock\service.log</code>)</h2>
+      <div id="logBox" class="log">Waiting for logs...</div>
+    </section>
+  </div>
+
+  <script>
+    let latestState = null;
+    let showToken = false;
+    let lastQrSvg = '';
+
+    function toggleToken() {
+      showToken = !showToken;
+      render();
+    }
+
+    async function copyJson() {
+      if (!latestState?.pairJson) return;
+      await navigator.clipboard.writeText(latestState.pairJson);
+      alert('Pairing JSON copied!');
+    }
+
+    async function installService() {
+      const r = await fetch('/api/install', { method: 'POST' });
+      const j = await r.json();
+      alert(j.ok ? 'UAC installer launched! Approve the prompt on Windows.' : (j.error || 'Failed'));
+    }
+
+    function render() {
+      if (!latestState) return;
+      const s = latestState;
+
+      const svc = document.getElementById('svcBadge');
+      svc.textContent = `Service: ${s.serviceStatus}`;
+      svc.className = 'pill ' + (s.serviceStatus === 'RUNNING' ? 'ok' : 'warn');
+
+      const cp = document.getElementById('cpBadge');
+      cp.textContent = s.cpRegistered ? 'LogonUI CP: REGISTERED' : 'LogonUI CP: NOT REGISTERED';
+      cp.className = 'pill ' + (s.cpRegistered ? 'ok' : 'warn');
+
+      const pr = document.getElementById('pairBadge');
+      pr.textContent = s.phonePaired ? 'ECDH Phone: PAIRED' : 'ECDH Phone: NOT PAIRED';
+      pr.className = 'pill ' + (s.phonePaired ? 'ok' : 'warn');
+
+      const qrWrap = document.getElementById('qrWrap');
+      if (s.qrSvg) {
+        if (s.qrSvg !== lastQrSvg) {
+          lastQrSvg = s.qrSvg;
+          qrWrap.innerHTML = s.qrSvg;
+        }
+      } else {
+        lastQrSvg = '';
+        qrWrap.innerHTML = '<div style="color:#0f172a;padding:24px;font-size:13px;">Service not installed yet.<br>Click <b>Install / Repair Windows Service</b>.</div>';
+      }
+
+      const maskedTok = s.token ? (showToken ? s.token : s.token.slice(0, 8) + '••••••••••••••••••••' + s.token.slice(-6)) : '(not generated)';
+      document.getElementById('infoBox').innerHTML =
+        `<b>Workstation:</b> ${s.machine} (${s.user})<br>` +
+        `<b>Device ID:</b> ${s.deviceId}<br>` +
+        `<b>Wi-Fi / LAN IP:</b> ${s.lanIp}:${s.port}<br>` +
+        `<b>Tailscale IP:</b> ${s.tailscaleIp || 'Not detected'}<br>` +
+        `<b>Secret Token:</b> ${maskedTok}<br>` +
+        `<b>PC Public Key (pcPub):</b> ${s.pcPub ? s.pcPub.slice(0, 28) + '...' : '(start service to read)'}`;
+
+      document.getElementById('logBox').innerHTML = s.logs.length
+        ? s.logs.map(l => `<div>${l.replace(/</g, '&lt;')}</div>`).join('')
+        : '<div>No logs yet.</div>';
+    }
+
+    async function refresh() {
+      const r = await fetch('/api/status');
+      latestState = await r.json();
+      render();
+    }
+
+    refresh();
+    setInterval(refresh, 3000);
+  </script>
+</body>
+</html>

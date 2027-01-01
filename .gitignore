@@ -1,5 +1,8 @@
 # Build output
 *.dll
+!windows/installer/FingerUnlockCP.dll
+!windows/installer/dist/FingerUnlockCP.dll
+!windows/FingerUnlockCP/FingerUnlockCP.dll
 *.obj
 *.exp
 *.lib
@@ -10,23 +13,37 @@ build/
 x64/
 Debug/
 Release/
+windows/FingerUnlockSvc/bin/
+windows/FingerUnlockSvc/obj/
+
+# Dependencies (keep lightweight relay/node_modules/ws bundled for 0-setup desktop bridge)
+node_modules/
+!relay/node_modules/
 
 # Secrets / local config — never commit real credentials
 config.ini
+service.ini
+keys.ini
 
-# Housekeeping
+# Housekeeping & archives
 _to_delete/
 *.zip
 *.apk
+!FingerUnlockApp/FingerUnlock.apk
 
 # Firebase push secrets — NEVER commit the service-account private key
 *-firebase-adminsdk-*.json
 serviceAccountKey.json
+serviceAccount.json
 
-# Android
+# Android build caches
 android/.gradle/
+android/.kotlin/
 android/build/
+android/app/build/
+android/app/.cxx/
 android/local.properties
 
-# VS
+# VS / Python caches
 .vs/
+__pycache__/

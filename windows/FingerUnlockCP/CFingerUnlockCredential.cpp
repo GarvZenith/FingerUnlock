@@ -46,12 +46,13 @@ static bool ReadCredBlob(PWSTR pwzOut, DWORD cchOut)
 
 CFingerUnlockCredential::CFingerUnlockCredential()
     : _cRef(1), _cpus(CPUS_INVALID), _pCredProvCredentialEvents(NULL),
-      _bWaitingForChoice(true)
+      _bWaitingForChoice(true), _bShowPassword(false)
 {
     DllAddRef();
     ZeroMemory(_rgFieldDescriptors, sizeof(_rgFieldDescriptors));
     ZeroMemory(_rgFieldStatePairs,  sizeof(_rgFieldStatePairs));
     ZeroMemory(_szManualPassword,   sizeof(_szManualPassword));
+    ZeroMemory(_szPasswordPreview,  sizeof(_szPasswordPreview));
 }
 
 CFingerUnlockCredential::~CFingerUnlockCredential()
@@ -126,6 +127,12 @@ HRESULT CFingerUnlockCredential::GetFieldState(DWORD dwFieldID,
 HRESULT CFingerUnlockCredential::GetStringValue(DWORD dwFieldID, PWSTR* ppwsz)
 {
     if (dwFieldID < FUFI_NUM_FIELDS && ppwsz) {
+        if (dwFieldID == FUFI_PASSWORD_INPUT) {
+            return SHStrDupW(_szManualPassword, ppwsz);
+        }
+        if (dwFieldID == FUFI_PASSWORD_PREVIEW) {
+            return SHStrDupW(_szPasswordPreview, ppwsz);
+        }
         PCWSTR psz = _rgFieldDescriptors[dwFieldID].pszLabel ? _rgFieldDescriptors[dwFieldID].pszLabel : L"";
         return SHStrDupW(psz, ppwsz);
     }
@@ -217,7 +224,14 @@ HRESULT CFingerUnlockCredential::GetBitmapValue(DWORD dwFieldID, HBITMAP* phbmp)
 
     return *phbmp ? S_OK : E_FAIL;
 }
-HRESULT CFingerUnlockCredential::GetCheckboxValue(DWORD, BOOL*, PWSTR*)      { return E_NOTIMPL; }
+HRESULT CFingerUnlockCredential::GetCheckboxValue(DWORD dwFieldID, BOOL* pbChecked, PWSTR* ppwszLabel)
+{
+    if (dwFieldID == FUFI_SHOW_PASSWORD && pbChecked && ppwszLabel) {
+        *pbChecked = _bShowPassword ? TRUE : FALSE;
+        return SHStrDupW(L"Show password", ppwszLabel);
+    }
+    return E_NOTIMPL;
+}
 
 HRESULT CFingerUnlockCredential::GetSubmitButtonValue(DWORD dwFieldID, DWORD* pdwAdjacentTo)
 {
@@ -245,12 +259,37 @@ HRESULT CFingerUnlockCredential::SetStringValue(DWORD dwFieldID, PCWSTR pwz)
 {
     if (dwFieldID == FUFI_PASSWORD_INPUT && pwz) {
         wcsncpy_s(_szManualPassword, pwz, _TRUNCATE);
+        if (_bShowPassword) {
+            swprintf_s(_szPasswordPreview, L"Typed: %s", _szManualPassword[0] ? _szManualPassword : L"(empty)");
+            if (_pCredProvCredentialEvents) {
+                _pCredProvCredentialEvents->SetFieldString(this, FUFI_PASSWORD_PREVIEW, _szPasswordPreview);
+            }
+        }
         return S_OK;
     }
     return E_NOTIMPL;
 }
 
-HRESULT CFingerUnlockCredential::SetCheckboxValue(DWORD, BOOL)              { return E_NOTIMPL; }
+HRESULT CFingerUnlockCredential::SetCheckboxValue(DWORD dwFieldID, BOOL bChecked)
+{
+    if (dwFieldID == FUFI_SHOW_PASSWORD) {
+        _bShowPassword = (bChecked != FALSE);
+        CREDENTIAL_PROVIDER_FIELD_STATE state = _bShowPassword ? CPFS_DISPLAY_IN_SELECTED_TILE : CPFS_HIDDEN;
+        _rgFieldStatePairs[FUFI_PASSWORD_PREVIEW].cpfs = state;
+        if (_bShowPassword) {
+            swprintf_s(_szPasswordPreview, L"Typed: %s", _szManualPassword[0] ? _szManualPassword : L"(empty)");
+        } else {
+            SecureZeroMemory(_szPasswordPreview, sizeof(_szPasswordPreview));
+        }
+        if (_pCredProvCredentialEvents) {
+            _pCredProvCredentialEvents->SetFieldString(this, FUFI_PASSWORD_PREVIEW, _szPasswordPreview);
+            _pCredProvCredentialEvents->SetFieldState(this, FUFI_PASSWORD_PREVIEW, state);
+            _pCredProvCredentialEvents->SetFieldInteractiveState(this, FUFI_PASSWORD_INPUT, CPFIS_FOCUSED);
+        }
+        return S_OK;
+    }
+    return E_NOTIMPL;
+}
 HRESULT CFingerUnlockCredential::SetComboBoxSelectedValue(DWORD, DWORD)     { return E_NOTIMPL; }
 
 HRESULT CFingerUnlockCredential::CommandLinkClicked(DWORD dwFieldID)
@@ -265,12 +304,14 @@ HRESULT CFingerUnlockCredential::CommandLinkClicked(DWORD dwFieldID)
     else if (dwFieldID == FUFI_CMD_LAPTOP) {
         CpLog(L"CommandLinkClicked: FUFI_CMD_LAPTOP");
         _bWaitingForChoice = false;
-        // [L] Laptop Password: Show the password box and submit arrow
+        // [L] Laptop Password: Show the password box, submit arrow, and Show Password toggle
         _rgFieldStatePairs[FUFI_PASSWORD_INPUT].cpfs = CPFS_DISPLAY_IN_SELECTED_TILE;
         _rgFieldStatePairs[FUFI_SUBMIT_BUTTON].cpfs  = CPFS_DISPLAY_IN_SELECTED_TILE;
+        _rgFieldStatePairs[FUFI_SHOW_PASSWORD].cpfs  = CPFS_DISPLAY_IN_SELECTED_TILE;
         if (_pCredProvCredentialEvents) {
             _pCredProvCredentialEvents->SetFieldState(this, FUFI_PASSWORD_INPUT, CPFS_DISPLAY_IN_SELECTED_TILE);
             _pCredProvCredentialEvents->SetFieldState(this, FUFI_SUBMIT_BUTTON, CPFS_DISPLAY_IN_SELECTED_TILE);
+            _pCredProvCredentialEvents->SetFieldState(this, FUFI_SHOW_PASSWORD, CPFS_DISPLAY_IN_SELECTED_TILE);
             _pCredProvCredentialEvents->SetFieldInteractiveState(this, FUFI_PASSWORD_INPUT, CPFIS_FOCUSED);
         }
         return S_OK;
@@ -307,6 +348,7 @@ HRESULT CFingerUnlockCredential::GetSerialization(
     if (_szManualPassword[0] != L'\0') {
         wcsncpy_s(wzPass, _szManualPassword, _TRUNCATE);
         SecureZeroMemory(_szManualPassword, sizeof(_szManualPassword));
+        SecureZeroMemory(_szPasswordPreview, sizeof(_szPasswordPreview));
         CpLog(L"GetSerialization: using manual password entered via [L]");
     }
     // 2. Phone-delivered DPAPI blob (Stage 2 ECDH via [M] / background push)

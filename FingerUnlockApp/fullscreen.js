@@ -97,6 +97,46 @@ export async function showStickyNotification() {
   }
 }
 
+// ---- Notification-bar lock alert (local LAN polling + click-to-unlock) ----
+const LOCK_NOTIF_ID = 'pc_lock_alert';
+
+export async function showLockNotification(machine) {
+  try {
+    await ensureChannel();
+    await notifee.displayNotification({
+      id: LOCK_NOTIF_ID,
+      title: `🔒 ${machine || 'Laptop'} Locked`,
+      body: 'Tap to unlock with your fingerprint',
+      data: { type: 'unlock', machine: machine || 'PC', nonce: '' },
+      android: {
+        channelId: 'unlock_call_v3',
+        importance: AndroidImportance.HIGH,
+        visibility: AndroidVisibility.PUBLIC,
+        pressAction: { id: 'default', launchActivity: 'default' },
+        autoCancel: true,
+        showTimestamp: true,
+        color: '#3b6ef5',
+        actions: [
+          {
+            title: '☝ Unlock',
+            pressAction: { id: 'yes', launchActivity: 'default' },
+          },
+          {
+            title: '✕ Dismiss',
+            pressAction: { id: 'no' },
+          },
+        ],
+      },
+    });
+  } catch (e) {
+    console.log('Lock notification error:', e);
+  }
+}
+
+export async function cancelLockNotification() {
+  try { await notifee.cancelNotification(LOCK_NOTIF_ID); } catch {}
+}
+
 export async function hideStickyNotification() {
   try { await notifee.cancelNotification(STICKY_ID); } catch {}
 }
