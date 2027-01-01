@@ -7,9 +7,19 @@ const WebSocket = require('ws');
 
 const DEFAULT_PORT = Number(process.env.PORT) || 5590;
 const MAX_BODY_BYTES = 64 * 1024; // 64 KB payload guard
-const DEFAULT_REQUEST_TIMEOUT_MS = 4000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 8000;
 const DEFAULT_STALE_SESSION_MS = 45000;
 const DEFAULT_CLEANUP_INTERVAL_MS = 30000;
+
+function safeSend(sock, payloadObj) {
+  try {
+    if (sock && sock.readyState === WebSocket.OPEN) {
+      sock.send(JSON.stringify(payloadObj));
+      return true;
+    }
+  } catch {}
+  return false;
+}
 
 /**
  * Creates a configured FingerUnlock HTTP + WebSocket relay server instance.
@@ -196,21 +206,31 @@ function createRelayServer(options = {}) {
         const timeout = setTimeout(() => {
           if (pendingRequests.has(requestId)) {
             pendingRequests.delete(requestId);
-            res.writeHead(504, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ error: 'Laptop acknowledgment timeout', requestId }));
+            if (!res.writableEnded) {
+              res.writeHead(504, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ error: 'Laptop acknowledgment timeout', requestId }));
+            }
           }
         }, requestTimeoutMs);
 
         pendingRequests.set(requestId, { res, timeout, deviceId });
 
         // Forward unlock command to laptop WebSocket agent
-        session.ws.send(JSON.stringify({
+        if (!safeSend(session.ws, {
           type: 'unlock',
           deviceId,
           requestId,
           token,
           extra: json.extra || {},
-        }));
+        })) {
+          clearTimeout(timeout);
+          pendingRequests.delete(requestId);
+          if (!res.writableEnded) {
+            res.writeHead(503, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'Laptop socket unavailable', online: false }));
+          }
+          return;
+        }
 
         log(`[Relay] Routed unlock command for device ${deviceId} (req: ${requestId})`);
       });
@@ -243,18 +263,27 @@ function createRelayServer(options = {}) {
         const timeout = setTimeout(() => {
           if (pendingHttpProxies.has(proxyId)) {
             pendingHttpProxies.delete(proxyId);
-            res.writeHead(504, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ error: 'Laptop proxy timeout' }));
+            if (!res.writableEnded) {
+              res.writeHead(504, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ error: 'Laptop proxy timeout' }));
+            }
           }
         }, requestTimeoutMs);
         pendingHttpProxies.set(proxyId, { res, timeout, deviceId });
-        session.ws.send(JSON.stringify({
+        if (!safeSend(session.ws, {
           type: 'http_proxy',
           proxyId,
           path: url.pathname,
           token,
           body: json,
-        }));
+        })) {
+          clearTimeout(timeout);
+          pendingHttpProxies.delete(proxyId);
+          if (!res.writableEnded) {
+            res.writeHead(503, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'Laptop socket unavailable', online: false }));
+          }
+        }
       });
       return;
     }
@@ -369,7 +398,7 @@ function createRelayServer(options = {}) {
           const machine = (typeof data.machine === 'string' && data.machine.trim()) ? data.machine.trim() : 'PC';
 
           if (!deviceId) {
-            ws.send(JSON.stringify({ type: 'error', message: 'deviceId is required' }));
+            safeSend(ws, { type: 'error', message: 'deviceId is required' });
             return;
           }
 
@@ -390,7 +419,7 @@ function createRelayServer(options = {}) {
           });
 
           log(`[Relay] Laptop registered: ${machine} (${deviceId})`);
-          ws.send(JSON.stringify({ type: 'registered', deviceId, status: 'online' }));
+          safeSend(ws, { type: 'registered', deviceId, status: 'online' });
           return;
         }
 
@@ -403,7 +432,7 @@ function createRelayServer(options = {}) {
             if (typeof data.user === 'string' && data.user) sess.user = data.user;
           }
           if (data.type === 'ping') {
-            ws.send(JSON.stringify({ type: 'pong', timestamp: Date.now() }));
+            safeSend(ws, { type: 'pong', timestamp: Date.now() });
           }
           return;
         }

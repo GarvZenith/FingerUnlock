@@ -16,6 +16,25 @@ const INSTALL_DIR = 'C:\\FingerUnlock';
 const TRIGGER_PATH = path.join(INSTALL_DIR, 'trigger.flag');
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
+const BRIDGE_LOG = path.join(os.tmpdir(), 'fingerunlock_relay_bridge.log');
+function bridgeLog(msg) {
+  const line = `[${new Date().toISOString()}] ${msg}`;
+  console.log(line);
+  try {
+    if (fs.existsSync(BRIDGE_LOG) && fs.statSync(BRIDGE_LOG).size > 512 * 1024) {
+      fs.unlinkSync(BRIDGE_LOG);
+    }
+    fs.appendFileSync(BRIDGE_LOG, line + '\n');
+  } catch {}
+}
+
+process.on('uncaughtException', (err) => {
+  bridgeLog(`[FATAL_GUARD] uncaughtException: ${err && err.stack ? err.stack : err}`);
+});
+process.on('unhandledRejection', (reason) => {
+  bridgeLog(`[FATAL_GUARD] unhandledRejection: ${reason}`);
+});
+
 let activeTrigger = null; // { id, expiresAt }
 let relayBridgeConnected = false;
 
@@ -347,7 +366,7 @@ function forwardLocalServicePost(port, apiPath, payloadObj, token) {
           'Content-Length': Buffer.byteLength(body),
           'X-Token': token,
         },
-        timeout: 3500,
+        timeout: 6500,
       },
       (res) => {
         let data = '';
@@ -602,9 +621,13 @@ function startRelayBridge() {
     if (typeof ws.on === 'function') {
       ws.on('open', onOpen);
       ws.on('message', onMessage);
+      ws.on('unexpected-response', (_req, resp) => {
+        bridgeLog(`[FingerUnlock Relay Bridge] Unexpected HTTP ${resp ? resp.statusCode : '?'} -> reconnecting`);
+        closeAndReconnect(2500);
+      });
       ws.on('close', () => closeAndReconnect(2000));
       ws.on('error', (err) => {
-        console.warn('[FingerUnlock Relay Bridge] Socket error:', err.message);
+        bridgeLog(`[FingerUnlock Relay Bridge] Socket error: ${err.message}`);
         closeAndReconnect(2000);
       });
     } else {
@@ -615,16 +638,15 @@ function startRelayBridge() {
     }
   }
 
-  // Outer watchdog: guarantees reconnect after sleep/wake or stuck CONNECTING handshake
+  // Outer watchdog (keep ref'd so --relay-only event loop never exits during reconnect pauses)
   const watchdog = setInterval(() => {
     const staleOpen = isOpen && (Date.now() - lastPongAt > 25000);
     const stuckConnecting = !isOpen && !reconnectTimer && (Date.now() - lastAttemptAt > 15000);
     if (staleOpen || stuckConnecting) {
-      console.warn('[FingerUnlock Relay Bridge] Watchdog reset triggered -> reconnecting');
+      bridgeLog('[FingerUnlock Relay Bridge] Watchdog reset triggered -> reconnecting');
       connectOnce();
     }
   }, 10000);
-  if (typeof watchdog.unref === 'function') watchdog.unref();
 
   connectOnce();
 }
@@ -650,12 +672,11 @@ function startFallbackRelayUntilPrimaryRecovers() {
   startRelayBridge();
   const handoffTimer = setInterval(async () => {
     if (await checkPrimaryRelayStatus()) {
-      console.log('[FingerUnlock Desktop] Primary boot bridge is now connected to Relay -> exiting fallback helper.');
+      bridgeLog('[FingerUnlock Desktop] Primary boot bridge is now connected to Relay -> exiting fallback helper.');
       clearInterval(handoffTimer);
       process.exit(0);
     }
   }, 5000);
-  if (typeof handoffTimer.unref === 'function') handoffTimer.unref();
 }
 
 const isRelayOnlyArg = process.argv.includes('--relay-only');

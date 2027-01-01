@@ -145,7 +145,7 @@ async function raceFastEndpoint(l, path, extra = {}) {
   const { direct, relay } = getBaseEndpoints(l);
   const candidates = [];
   direct.forEach((u) => candidates.push({ base: u, delay: 0, timeout: 900 }));
-  if (relay) candidates.push({ base: relay, delay: direct.length > 0 ? 240 : 0, timeout: 4000 });
+  if (relay) candidates.push({ base: relay, delay: direct.length > 0 ? 240 : 0, timeout: 7000 });
   if (candidates.length === 0) throw new Error('No endpoints available');
 
   return new Promise((resolve, reject) => {
@@ -208,7 +208,8 @@ async function prepareUnlockSession(l, presetNonce = '') {
 
   if (phonePub && targetBase) {
     try {
-      const p2 = await postSingleBase(targetBase, 'pair2', { phonePub }, l, 2200);
+      const p2Timeout = targetBase.startsWith('https://') ? 5500 : 1800;
+      const p2 = await postSingleBase(targetBase, 'pair2', { phonePub }, l, p2Timeout);
       if (p2 && p2.ok) {
         const p2j = JSON.parse(await p2.text());
         if (p2j && p2j.pcPub) activePcPub = p2j.pcPub;
@@ -222,13 +223,14 @@ async function prepareUnlockSession(l, presetNonce = '') {
 // Single-transport E2E encrypted challenge -> approve flow (reuses prefetched session when ready)
 async function sendEncryptedUnlock(l, presetNonce = '', preflightPromise = null) {
   if (!(l.pcPub && l.priv && l.pw)) {
-    return postTo(l, 'unlock', {}, 4500);
+    return postTo(l, 'unlock', {}, 7000);
   }
   const prep = preflightPromise ? await preflightPromise : await prepareUnlockSession(l, presetNonce);
   const { targetBase, activeNonce, activePcPub } = prep;
   const { ivHex, ctHex } = encryptPassword(activePcPub, l.priv, activeNonce, l.pw);
   const extra = { nonce: activeNonce, iv: ivHex, ct: ctHex };
-  const res = await postSingleBase(targetBase, 'approve', extra, l, 4000);
+  const approveTimeout = targetBase.startsWith('https://') ? 7000 : 3500;
+  const res = await postSingleBase(targetBase, 'approve', extra, l, approveTimeout);
   if (!res.ok) throw new Error(`approve ${res.status}`);
   return res;
 }
@@ -281,6 +283,7 @@ function App() {
   const ring = useRef(new Animated.Value(0)).current;
   const fcmRef = useRef('');                          // FCM device token (native full-screen path)
   const prevLockedRef = useRef({});                   // tracks lock state transitions per laptop for instant local push
+  const pollInFlightRef = useRef(false);              // prevents overlapping status polls on slow cellular networks
 
   const refresh = async () => {
     const list = await loadLaptops();
@@ -568,69 +571,74 @@ function App() {
 
   // ---- poll status ----
   useEffect(() => {
-    if (laptops.length === 0) return;
+    if (laptops.length === 0 || pollInFlightRef.current) return;
     let cancelled = false;
+    pollInFlightRef.current = true;
     (async () => {
-      const next = {};
-      await Promise.all(laptops.map(async (l) => {
-        let resolvedInfo = null;
-        try {
-          const res = await postTo(l, 'info', {}, 2200);
-          if (res.ok) {
-            resolvedInfo = JSON.parse(await res.text());
-          }
-        } catch {}
-
-        // Remote fallback: query Railway /status/:deviceId if /info failed
-        if (!resolvedInfo && l.deviceId) {
+      try {
+        const next = {};
+        await Promise.all(laptops.map(async (l) => {
+          let resolvedInfo = null;
           try {
-            const relayBaseUrl = normalizeRelayUrl(l.relayUrl);
-            const ctrl = new AbortController();
-            const t = setTimeout(() => ctrl.abort(), 2500);
-            const r = await fetch(`${relayBaseUrl}/status/${encodeURIComponent(l.deviceId)}`, { signal: ctrl.signal });
-            clearTimeout(t);
-            if (r.ok) {
-              const rj = await r.json();
-              if (rj && rj.online) {
-                resolvedInfo = {
-                  online: true,
-                  machine: rj.machine || l.name,
-                  user: rj.user || 'Garv',
-                  locked: !!rj.locked,
-                  paired: true,
-                };
-              }
+            const res = await postTo(l, 'info', {}, 2600);
+            if (res.ok) {
+              resolvedInfo = JSON.parse(await res.text());
             }
           } catch {}
-        }
 
-        if (resolvedInfo) {
-          const j = resolvedInfo;
-          next[l.id] = { online: true, machine: j.machine, user: j.user, locked: !!j.locked, paired: j.paired };
+          // Remote fallback: query Railway /status/:deviceId if /info failed
+          if (!resolvedInfo && l.deviceId) {
+            try {
+              const relayBaseUrl = normalizeRelayUrl(l.relayUrl);
+              const ctrl = new AbortController();
+              const t = setTimeout(() => ctrl.abort(), 3500);
+              const r = await fetch(`${relayBaseUrl}/status/${encodeURIComponent(l.deviceId)}`, { signal: ctrl.signal });
+              clearTimeout(t);
+              if (r.ok) {
+                const rj = await r.json();
+                if (rj && rj.online) {
+                  resolvedInfo = {
+                    online: true,
+                    machine: rj.machine || l.name,
+                    user: rj.user || 'Garv',
+                    locked: !!rj.locked,
+                    paired: true,
+                  };
+                }
+              }
+            } catch {}
+          }
 
-          // Track lock transitions in JS too; native FingerUnlockWatchService handles lock notifications on Android
-          const wasLocked = !!prevLockedRef.current[l.id];
-          if (j.locked && !wasLocked) {
-            prevLockedRef.current[l.id] = true;
-            if (Platform.OS !== 'android') {
-              const pcLabel = j.machine || l.name || 'Laptop';
-              showLockNotification(pcLabel);
+          if (resolvedInfo) {
+            const j = resolvedInfo;
+            next[l.id] = { online: true, machine: j.machine, user: j.user, locked: !!j.locked, paired: j.paired };
+
+            // Track lock transitions in JS too; native FingerUnlockWatchService handles lock notifications on Android
+            const wasLocked = !!prevLockedRef.current[l.id];
+            if (j.locked && !wasLocked) {
+              prevLockedRef.current[l.id] = true;
+              if (Platform.OS !== 'android') {
+                const pcLabel = j.machine || l.name || 'Laptop';
+                showLockNotification(pcLabel);
+              }
+            } else if (!j.locked && wasLocked) {
+              prevLockedRef.current[l.id] = false;
+              if (Platform.OS !== 'android') cancelLockNotification();
+              Notifications.dismissAllNotificationsAsync().catch(() => {});
             }
-          } else if (!j.locked && wasLocked) {
-            prevLockedRef.current[l.id] = false;
-            if (Platform.OS !== 'android') cancelLockNotification();
-            Notifications.dismissAllNotificationsAsync().catch(() => {});
-          }
 
-          if (j.machine && j.machine !== l.machine) {
-            const updated = laptops.map((x) => x.id === l.id ? { ...x, machine: j.machine } : x);
-            saveLaptops(updated); setLaptops(updated);
+            if (j.machine && j.machine !== l.machine) {
+              const updated = laptops.map((x) => x.id === l.id ? { ...x, machine: j.machine } : x);
+              saveLaptops(updated); setLaptops(updated);
+            }
+          } else {
+            next[l.id] = { online: false };
           }
-        } else {
-          next[l.id] = { online: false };
-        }
-      }));
-      if (!cancelled) setStatus(next);
+        }));
+        if (!cancelled) setStatus(next);
+      } finally {
+        pollInFlightRef.current = false;
+      }
     })();
     return () => { cancelled = true; };
   }, [tick, laptops.length]);
