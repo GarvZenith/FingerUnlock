@@ -17,6 +17,7 @@ const TRIGGER_PATH = path.join(INSTALL_DIR, 'trigger.flag');
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
 let activeTrigger = null; // { id, expiresAt }
+let relayBridgeConnected = false;
 
 function normalizeRelayHttpUrl(raw) {
   const s = (raw || '').trim().replace(/^wss:\/\//i, 'https://').replace(/^ws:\/\//i, 'http://').replace(/\/+$/, '');
@@ -237,6 +238,7 @@ async function getCompanionState() {
     serviceStatus,
     cpRegistered,
     phonePaired: !!keysIni.phonepub,
+    relayConnected: relayBridgeConnected,
     machine: os.hostname(),
     user: os.userInfo().username,
     lanIp,
@@ -426,6 +428,7 @@ function startRelayBridge() {
   function scheduleReconnect(delayMs = 2000) {
     clearTimers();
     isOpen = false;
+    relayBridgeConnected = false;
     if (reconnectTimer) return;
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;
@@ -444,6 +447,7 @@ function startRelayBridge() {
     }
     clearTimers();
     isOpen = false;
+    relayBridgeConnected = false;
     lastAttemptAt = Date.now();
     lastPongAt = Date.now();
 
@@ -506,6 +510,7 @@ function startRelayBridge() {
     const onOpen = async () => {
       if (socketClosed || activeWs !== ws) return;
       isOpen = true;
+      relayBridgeConnected = true;
       lastPongAt = Date.now();
       console.log(`[FingerUnlock Relay Bridge] Connected to ${wsUrl} as ${deviceId}`);
       const info = await fetchLocalInfo(localPort, token);
@@ -624,16 +629,58 @@ function startRelayBridge() {
   connectOnce();
 }
 
-server.on('error', (err) => {
-  if (err && err.code === 'EADDRINUSE') {
-    console.log(`[FingerUnlock Desktop] Port ${PORT} already active (boot bridge running). Exiting duplicate.`);
-    process.exit(0);
-  }
-  console.error('[FingerUnlock Desktop] Server error:', err.message);
-  process.exit(1);
-});
+function checkPrimaryRelayStatus() {
+  return new Promise((resolve) => {
+    const req = http.get(`http://127.0.0.1:${PORT}/api/status`, { timeout: 1500 }, (res) => {
+      let data = '';
+      res.on('data', (c) => { data += c; });
+      res.on('end', () => {
+        try {
+          const j = JSON.parse(data);
+          resolve(!!j.relayConnected);
+        } catch { resolve(false); }
+      });
+    });
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => { req.destroy(); resolve(false); });
+  });
+}
 
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`[FingerUnlock Desktop] Running at http://127.0.0.1:${PORT} (listening on 0.0.0.0:${PORT})`);
+function startFallbackRelayUntilPrimaryRecovers() {
   startRelayBridge();
-});
+  const handoffTimer = setInterval(async () => {
+    if (await checkPrimaryRelayStatus()) {
+      console.log('[FingerUnlock Desktop] Primary boot bridge is now connected to Relay -> exiting fallback helper.');
+      clearInterval(handoffTimer);
+      process.exit(0);
+    }
+  }, 5000);
+  if (typeof handoffTimer.unref === 'function') handoffTimer.unref();
+}
+
+const isRelayOnlyArg = process.argv.includes('--relay-only');
+
+if (isRelayOnlyArg) {
+  console.log('[FingerUnlock Desktop] Starting Railway relay helper (--relay-only)...');
+  startFallbackRelayUntilPrimaryRecovers();
+} else {
+  server.on('error', async (err) => {
+    if (err && err.code === 'EADDRINUSE') {
+      const primaryOk = await checkPrimaryRelayStatus();
+      if (primaryOk) {
+        console.log(`[FingerUnlock Desktop] Port ${PORT} and Relay Bridge already active. Exiting duplicate.`);
+        process.exit(0);
+      }
+      console.warn(`[FingerUnlock Desktop] Port ${PORT} held by older/offline instance -> running Relay Bridge fallback until reboot/restart.`);
+      startFallbackRelayUntilPrimaryRecovers();
+      return;
+    }
+    console.error('[FingerUnlock Desktop] Server error:', err.message);
+    process.exit(1);
+  });
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`[FingerUnlock Desktop] Running at http://127.0.0.1:${PORT} (listening on 0.0.0.0:${PORT})`);
+    startRelayBridge();
+  });
+}
